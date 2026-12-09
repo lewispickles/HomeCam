@@ -11,6 +11,7 @@
   <img alt="Python 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB?style=for-the-badge&logo=python&logoColor=white">
   <img alt="Qt 6 (PySide6)" src="https://img.shields.io/badge/Qt%206-PySide6-41CD52?style=for-the-badge&logo=qt&logoColor=white">
   <img alt="FFmpeg" src="https://img.shields.io/badge/FFmpeg-video-007808?style=for-the-badge&logo=ffmpeg&logoColor=white">
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-8c93a0?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -145,3 +146,7 @@ Library versions for release builds are pinned in `packaging/constraints.txt`. H
 - ⬜ Lower-quality option for developer API playback
 
 </details>
+
+## Licence
+
+HomeCam is open source under the [MIT licence](LICENSE): you're free to use, change and share it. It comes with no warranty. Bundled components keep their own licences: Qt/PySide6 (LGPL), FFmpeg (LGPL/GPL) and pyezvizapi (Apache 2.0).
