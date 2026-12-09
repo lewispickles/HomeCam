@@ -1,0 +1,16 @@
+# local, personal or generated - never uploaded
+.venv/
+logs/
+clips/
+temp/
+build/
+dist/
+__pycache__/
+*.pyc
+*.log
+*.mp4
+*.ps
+*.tmp
+token.json
+config.json
+.env

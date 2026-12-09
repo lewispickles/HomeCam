@@ -1,0 +1,4 @@
+PySide6>=6.7
+pyezvizapi[images,streaming]>=2.9
+keyring>=25
+imageio-ffmpeg>=0.5

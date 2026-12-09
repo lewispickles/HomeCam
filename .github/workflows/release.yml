@@ -1,0 +1,78 @@
+# Builds the Windows installer whenever a version tag (e.g. v1.1.0) is pushed,
+# and publishes it as a GitHub Release. HomeCam's updater installs from there.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (e.g. 1.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.version }}" } else { "${{ github.ref_name }}".TrimStart("v") }
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Version must look like 1.2.3 (got '$v')" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller -c packaging/constraints.txt
+
+      - name: Stamp the version
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"; $c = $v.Replace(".", ", ")
+          (Get-Content homecam/__init__.py) -replace '__version__ = ".*"', "__version__ = `"$v`"" | Set-Content homecam/__init__.py
+          (Get-Content packaging/version_info.txt) -replace '1, 0, 0', $c -replace "'1\.0\.0'", "'$v'" | Set-Content packaging/version_info.txt
+
+      - name: Package with PyInstaller
+        run: python -m PyInstaller packaging/HomeCam.spec --noconfirm --clean --distpath build/dist --workpath build/work
+
+      - name: Check the packaged helper starts
+        run: build\dist\HomeCam\homecam-cli.exe --help
+        shell: cmd
+
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" packaging\HomeCam.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $f = "dist/HomeCam-Setup-${{ steps.ver.outputs.version }}.exe"
+          $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+          "$h  HomeCam-Setup-${{ steps.ver.outputs.version }}.exe" | Set-Content -NoNewline "$f.sha256"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $notes = if (Test-Path "release-notes/$v.md") { "release-notes/$v.md" } else { $null }
+          $files = "dist/HomeCam-Setup-$v.exe", "dist/HomeCam-Setup-$v.exe.sha256"
+          if ($notes) { gh release create "v$v" @files --title "HomeCam $v" --notes-file $notes }
+          else { gh release create "v$v" @files --title "HomeCam $v" --generate-notes }
