@@ -1,49 +1,147 @@
-# HomeCam: a lighter replacement for EZVIZ Studio
+<p align="center">
+  <img src=".github/readme/banner.png" alt="HomeCam: live view, picture-in-picture, events, CloudPlay and notifications for EZVIZ cameras" width="100%">
+</p>
 
-HomeCam is a small Windows app for your EZVIZ cameras (C3N, C3W, C6N and the BC1C battery camera). It can:
+<h3 align="center">A lighter, faster replacement for EZVIZ Studio on Windows.</h3>
 
-- **Show live view** in a grid that resizes cleanly. Double-click a camera, or press ⧉, to open it in its own window. That window works with Windows Snap Layouts, Win+Arrow keys, FancyZones and so on. F11 makes it full-screen. Pop-outs reopen where you left them.
-- **Show events.** You get a timeline of detections with snapshots. You can filter by day, camera and type (person, vehicle, motion, sound, doorbell). The **Find CloudPlay clip** button jumps to the matching cloud recording.
-- **Play CloudPlay clips.** It lists, downloads, decrypts and plays your cloud recordings. You can play at 0.5× to 8× speed and save them as MP4.
-- **Send notifications you control.** You choose which cameras and which event types notify you, and the minimum gap between alerts. You can set quiet hours, and still let the doorbell through during them. You can snooze for an hour. The alert can be a pop-up with the snapshot, a normal Windows notification, or both.
-- **Use few resources.** The grid uses each camera's light sub-stream. Streams stop when the window is minimised or you're on another page. The battery camera only wakes when you click it, and turns off again after 2 minutes. Closing the window keeps HomeCam in the tray so notifications still arrive.
+<p align="center">
+  <a href="https://github.com/lewispickles/HomeCam/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/lewispickles/HomeCam?style=for-the-badge&label=release&color=5b8cff"></a>
+  <a href="https://github.com/lewispickles/HomeCam/actions/workflows/release.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/lewispickles/HomeCam/release.yml?style=for-the-badge&label=build"></a>
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white">
+  <img alt="Python 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB?style=for-the-badge&logo=python&logoColor=white">
+  <img alt="Qt 6 (PySide6)" src="https://img.shields.io/badge/Qt%206-PySide6-41CD52?style=for-the-badge&logo=qt&logoColor=white">
+  <img alt="FFmpeg" src="https://img.shields.io/badge/FFmpeg-video-007808?style=for-the-badge&logo=ffmpeg&logoColor=white">
+</p>
 
-## Install
+<p align="center">
+  <a href="https://github.com/lewispickles/HomeCam/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download%20for%20Windows-HomeCam--Setup.exe-5b8cff?style=for-the-badge&logo=windows&logoColor=white"></a>
+</p>
 
-1. Download **HomeCam-Setup-x.y.z.exe** from the [latest release](../../releases/latest) and run it. It installs just for you, so it doesn't need admin rights. Python doesn't need to be installed.
-2. HomeCam opens on **Settings → Account**. Enter your EZVIZ email and password and choose your region, then press **Sign in**. If EZVIZ texts or emails you a code, HomeCam asks for it. Your password is never saved, only a session token in `%APPDATA%\HomeCam`.
-3. Go to **Settings → Cameras**. For each camera, type the **verification code** from its sticker: 6 capital letters, usually under the QR code. HomeCam needs it to decrypt snapshots and clips and to use fast local view. It's stored in Windows Credential Manager, never in a file.
+HomeCam shows your EZVIZ cameras in a clean, modern window that works properly with Windows: Snap Layouts, multiple monitors, the system tray and notifications you control. It uses a fraction of the resources of EZVIZ Studio, prefers your home network for live view, and keeps itself up to date.
 
-### Updates
+## What it does
 
-HomeCam checks this repository's releases once a day. If there's a newer version, it offers to install it: it downloads the installer, checks it against the published SHA-256 checksum, then updates and reopens. You can also use **Settings → App → Check for updates**.
+| | Feature | What you get |
+|---|---|---|
+| 📺 | **Live view** | A camera grid that resizes cleanly, using each camera's light sub-stream. It streams straight from the camera over your Wi-Fi (RTSP) when it can, and through the EZVIZ cloud when it can't. Low-latency mode cuts the usual delay. |
+| 🪟 | **Own windows & picture-in-picture** | Pop any camera into its own window that works with Snap Layouts, Win+Arrow and FancyZones. Or float it as an always-on-top PiP you can drag to any monitor and resize from any edge. |
+| 🔔 | **Events** | A timeline of detections with snapshots. Filter by day, camera and type (person, vehicle, motion, sound, doorbell). Click an event to jump straight to its recording. |
+| ☁️ | **CloudPlay** | Browse, stream and save your cloud recordings, with a progress bar, seeking and 0.5×–8× playback. It decrypts encrypted cameras' clips, including H.265 battery cameras. Clips are only kept if you press **Save**. |
+| 🕰️ | **Older recordings** | With a free EZVIZ developer key, open recordings beyond the newest 20 that EZVIZ normally lists. |
+| 📣 | **Notifications your way** | Choose which cameras and event types alert you, with a minimum gap between alerts and quiet hours. The doorbell can still get through during quiet hours. Snooze for an hour. Alerts can be a pop-up with the snapshot, a Windows notification, or both. |
+| 🛡️ | **Security mode** | Switch Home / Away from the sidebar or the tray. |
+| 🔄 | **Automatic updates** | Checks for new versions once a day, verifies the download against its published checksum, then updates and reopens itself. |
+| 🪶 | **Light on resources** | Streams pause while minimised or on another page. Battery cameras wake only when you look at them and sleep again afterwards. It lives quietly in the tray. |
 
-### Publishing a new version (maintainers)
+## Supported cameras
 
-Push a tag such as `v1.2.0`, or run the **Release** workflow by hand. GitHub Actions builds the installer on Windows and publishes it as a release, with a `.sha256` file alongside. To use your own release notes, add `release-notes/1.2.0.md`. Library versions are pinned in `packaging/constraints.txt`.
+Tested with these models. Other EZVIZ Wi-Fi cameras should work too.
+
+| Camera | Live view | Notes |
+|---|---|---|
+| C3N, C3W | 🏠 Local (RTSP) or ☁️ cloud | Turn on RTSP for the fastest local view: see [below](#faster-local-live-view) |
+| C6N | 🏠 Local or ☁️ cloud | Switches to the cloud by itself when you're away from home |
+| BC1C (battery) | ☁️ Cloud | Wakes on demand; encrypted H.265 clips are decrypted and converted to H.264 for playback |
+
+## Getting started
+
+1. **Download** `HomeCam-Setup-x.y.z.exe` from the [latest release](https://github.com/lewispickles/HomeCam/releases/latest) and run it. It installs just for you, so it doesn't need admin rights. Python doesn't need to be installed.
+2. **Sign in.** HomeCam opens on **Settings → Account**. Enter your EZVIZ email and password, choose your region and press **Sign in**. If EZVIZ sends you a code, HomeCam asks for it.
+3. **Add camera codes.** In **Settings → Cameras**, type each camera's **verification code**: the 6 capital letters on its sticker, usually under the QR code. HomeCam needs it to decrypt snapshots and clips and to use fast local view.
+4. Optional: **older recordings.** To browse CloudPlay beyond the newest 20 clips, create a free key at the [EZVIZ Open Platform](https://open.ezvizlife.com/) and add the AppKey and AppSecret in **Settings → Account**.
+
+### Faster local live view
+
+By default, live view goes through EZVIZ's cloud. To stream directly over your home Wi-Fi, turn on RTSP once for each camera in the **EZVIZ phone app**:
+
+> **Profile → Settings → LAN Live View → Start Scanning → tap the camera → ⚙ → Local Server Settings → Enable RTSP**
+
+With **Live view via: Automatic**, HomeCam uses the local stream whenever the camera is reachable, and the cloud otherwise.
+
+## Privacy & security
+
+- **Your password is never stored.** HomeCam keeps only EZVIZ's session token, in `%APPDATA%\HomeCam`.
+- **Camera codes and developer keys** are stored in Windows Credential Manager, not in files.
+- **Clips are decrypted on your PC** with your camera code. HomeCam never asks EZVIZ for your camera's key, which would trigger "device encryption code" emails.
+- **Nothing goes anywhere except EZVIZ** and GitHub, which is only used to check for updates.
+- Updates are only installed if they match the SHA-256 checksum published with the release.
+
+## Troubleshooting
+
+| Problem | Try this |
+|---|---|
+| A camera won't start | Turn off **Settings → App → Low-latency live view**, or pick another decode option from the camera's ⋯ menu |
+| Live view says "cloud" at home | Turn on RTSP for that camera (see [Faster local live view](#faster-local-live-view)) |
+| "No CloudPlay clip found" for an old event | Add an EZVIZ developer key to reach recordings beyond the newest 20 |
+| Anything else | Logs are in `%LOCALAPPDATA%\HomeCam\logs`. They contain camera serials and IP addresses, so check them before sharing publicly. |
+
+> HomeCam is an independent project. It isn't made, endorsed or supported by EZVIZ. It uses the open-source [pyezvizapi](https://pypi.org/project/pyezvizapi/) library, which also powers Home Assistant's EZVIZ integration. If EZVIZ changes their servers, something may break until the library catches up.
+
+## For developers
+
+<details>
+<summary><b>Contents</b>: repository layout, running from source, building and releasing</summary>
+
+### Repository layout
+
+```
+homecam/
+  app.py          main window, tray, sidebar and updates UI
+  live.py         live grid, camera tiles, pop-out windows
+  pip.py          picture-in-picture windows
+  events.py       events timeline and snapshot cache
+  clips.py        CloudPlay browser, player, progress and saving
+  notify.py       notification rules and pop-ups
+  settings.py     settings pages
+  backend.py      EZVIZ account, cameras, events and clip downloads
+  openapi.py      EZVIZ Open Platform (developer key) playback
+  psdecrypt.py    decrypts encrypted MPEG-PS video (cloud clips)
+  ezcli.py        runs the pyezvizapi CLI with HomeCam's patches
+  workers.py      background jobs, stream proxies and relays
+  updater.py      GitHub Releases update check and installer
+  config.py       settings, paths and Credential Manager storage
+  theme.py        colours, icons and widgets
+packaging/
+  HomeCam.spec    PyInstaller recipe (HomeCam.exe + homecam-cli.exe)
+  HomeCam.iss     Inno Setup installer script
+  constraints.txt pinned library versions for release builds
+.github/workflows/release.yml   builds and publishes the installer
+```
 
 ### Running from source
 
-Install Python 3.12+, run `install.bat`, then `run.bat`. `build_installer.bat` builds the installer locally and needs Inno Setup.
+Requires Windows 10/11 and Python 3.12 or newer.
 
-### Faster local live view (recommended for C3N, C3W and C6N)
+```bat
+install.bat         :: creates .venv and installs requirements
+run.bat             :: starts HomeCam
+diagnose.bat        :: tests sign-in, cameras, events, snapshots and CloudPlay
+```
 
-By default, live view goes through EZVIZ's cloud. To have the cameras stream directly over your home Wi-Fi, turn on RTSP once for each camera in the **EZVIZ phone app**:
+When run from source, logs, temp files and saved clips live in the project folder.
 
-**Profile → Settings → LAN Live View → Start Scanning → tap the camera → ⚙ (top right) → Local Server Settings → Enable RTSP**
+### Building the installer locally
 
-With *Live view via: Automatic*, HomeCam uses the local stream when the camera is reachable at home. When it isn't, for example the C6N while you're on holiday, it switches to the cloud by itself. The BC1C battery camera has no RTSP, so it always uses the cloud.
+```bat
+build_installer.bat :: PyInstaller + Inno Setup → dist\HomeCam-Setup-x.y.z.exe
+```
 
-## If something doesn't work
+### Releasing a new version
 
-When running from source, double-click **`diagnose.bat`**. It tests each part against your account: sign-in, cameras, events, snapshots and CloudPlay. It prints a report with no passwords or codes in it. Paste that report back to Claude.
+Open **Actions → Release → Run workflow** and enter the version (for example `1.2.0`), or push a tag such as `v1.2.0`. GitHub Actions builds the installer on Windows and checks that the packaged helper starts. It then publishes a release with the installer and a `.sha256` checksum. Installed copies pick it up within a day. For your own release notes, add `release-notes/1.2.0.md` before running it.
 
-Errors are also written to `%LOCALAPPDATA%\HomeCam\logs\homecam.log` (or the `logs` folder when running from source). Logs contain camera serials and IP addresses, so check them before posting them anywhere public.
+Library versions for release builds are pinned in `packaging/constraints.txt`. HomeCam patches parts of pyezvizapi, so test upgrades locally first.
 
-`update.bat` updates the EZVIZ library. EZVIZ sometimes changes their servers and the library's authors keep up with it, so run this if things suddenly stop working.
+### Roadmap
 
-## Good to know
+- ✅ Live grid, own windows, picture-in-picture
+- ✅ Events timeline with snapshots and custom notifications
+- ✅ CloudPlay playback, seeking, saving and download progress
+- ✅ Older recordings through the EZVIZ developer API
+- ✅ Decryption of encrypted cloud clips (H.265 battery cameras)
+- ✅ Windows installer and automatic updates
+- ⬜ Developer API usage counter and daily safety cap
+- ⬜ Automatic clean-up of old saved clips
+- ⬜ Lower-quality option for developer API playback
 
-- HomeCam uses **pyezvizapi**, the unofficial open-source library behind Home Assistant's EZVIZ integration. It isn't made or supported by EZVIZ, so an EZVIZ server change can break something until the library catches up.
-- Each live view and notification uses your normal EZVIZ account, like the phone app does. Nothing goes anywhere except EZVIZ.
-- Settings: **App** lets HomeCam start with Windows, start minimised to the tray, change how often it checks for events, and more.
+</details>
