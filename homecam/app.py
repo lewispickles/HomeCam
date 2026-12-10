@@ -163,8 +163,8 @@ class MainWindow(QMainWindow):
         self._update_rel = None
         self._update_busy = False
         ctx.check_updates = self.check_for_updates
-        QTimer.singleShot(30_000, self._auto_update_check)
-        self.upd_timer = QTimer(self, interval=6 * 3600_000, timeout=self._auto_update_check)
+        QTimer.singleShot(15_000, lambda: self._auto_update_check(at_start=True))
+        self.upd_timer = QTimer(self, interval=3 * 3600_000, timeout=self._auto_update_check)
         self.upd_timer.start()
 
     def set_connection(self, state: str, title: str, sub: str = "") -> None:
@@ -301,6 +301,8 @@ class MainWindow(QMainWindow):
             tile.stop()
         if keep != "window" and serial in self.popouts:
             self.popouts[serial].close()
+        if self.pip is not None and not _alive(self.pip):
+            self.pip = None
         if keep != "pip" and self.pip is not None and serial in self.pip.streams:
             self.pip.remove_camera(serial)  # closes the PiP if it was the only camera
 
@@ -332,6 +334,9 @@ class MainWindow(QMainWindow):
         if not cam:
             return
         self._stop_other_views(serial, keep="pip")
+        if self.pip is not None and not _alive(self.pip):
+            log("PiP window had gone; making a new one")
+            self.pip = None
         if self.pip is None:
             self.pip = PipWindow(self.ctx)
             self.pip.closed.connect(self._pip_closed)
@@ -467,9 +472,9 @@ class MainWindow(QMainWindow):
         self.quit()
 
     # ---- updates ----------------------------------------------------------------------
-    def _auto_update_check(self) -> None:
+    def _auto_update_check(self, at_start: bool = False) -> None:
         from . import updater
-        if self.ctx.cfg.get("update_auto", True) and updater.due(self.ctx.cfg):
+        if self.ctx.cfg.get("update_auto", True) and (at_start or updater.due(self.ctx.cfg)):
             self.check_for_updates(manual=False)
 
     def check_for_updates(self, manual: bool = True) -> None:
@@ -597,7 +602,24 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
 
+def _alive(obj) -> bool:
+    """False once Qt has deleted the window behind this Python object."""
+    try:
+        import shiboken6
+        return shiboken6.isValid(obj)
+    except Exception:
+        return True
+
+
+def _log_uncaught(kind, value, tb) -> None:
+    """Errors inside button handlers are otherwise silent: put them in the log."""
+    import traceback
+    log("UNCAUGHT ERROR:\n" + "".join(traceback.format_exception(kind, value, tb)).rstrip())
+    sys.__excepthook__(kind, value, tb)
+
+
 def main(argv: list[str]) -> int:
+    sys.excepthook = _log_uncaught
     if "--diagnose" in argv:
         from .diagnose import run
         return run()

@@ -160,5 +160,5 @@ def mark_checked(cfg) -> None:
     cfg.set("update_last_check", int(time.time()))
 
 
-def due(cfg, hours: int = 24) -> bool:
+def due(cfg, hours: int = 3) -> bool:
     return time.time() - int(cfg.get("update_last_check") or 0) >= hours * 3600

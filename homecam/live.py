@@ -190,6 +190,11 @@ class Context:
         return "cloud", self.proxies.acquire(cam.serial, channel, "h264")
 
 
+VIEW_MODES = (("stretch", "Stretch to fill the window"),
+              ("fill", "Fill the window (crop the edges)"),
+              ("fit", "Fit the whole picture (black bars)"))
+
+
 class CameraTile(QFrame):
     popout_requested = Signal(str)
     pip_requested = Signal(str)
@@ -221,6 +226,19 @@ class CameraTile(QFrame):
         self.btn_pip = theme.text_button("pip", "PiP", "Picture-in-picture: a small floating window on top")
         self.btn_pop = theme.text_button("popout", "Window", "Open in its own window (works with Windows Snap)")
         self.btn_fix = theme.text_button("more", "More", "More options")
+        # camera windows: how the picture fills the window, and full screen
+        self.btn_view = theme.text_button("fullscreen", "Stretch", "How the picture fills the window")
+        self.view_menu = QMenu(self)
+        self._view_acts = {}
+        for key, label in VIEW_MODES:
+            act = self.view_menu.addAction(label, lambda k=key: self.set_view(k))
+            act.setCheckable(True)
+            self._view_acts[key] = act
+        self.btn_view.setMenu(self.view_menu)
+        self.btn_full = theme.text_button("fullscreen", "Full screen", "Full screen (F11 · Esc to leave)")
+        self.btn_full.clicked.connect(self._toggle_window_full)
+        for b in (self.btn_view, self.btn_full):
+            b.setVisible(in_popout)
         self.fix_menu = QMenu(self)
         self.fix_menu.addAction("Picture-in-picture (small floating window)",
                                 lambda: self.pip_requested.emit(self.cam.serial))
@@ -247,12 +265,16 @@ class CameraTile(QFrame):
         head.addWidget(self.btn_mute)
         head.addWidget(self.btn_pip)
         head.addWidget(self.btn_pop)
+        head.addWidget(self.btn_view)
+        head.addWidget(self.btn_full)
         head.addWidget(self.btn_fix)
         self.btn_pop.setVisible(not in_popout)
 
         # body -------------------------------------------------------------
         self.video = QVideoWidget()
         self.video.setAspectRatioMode(Qt.KeepAspectRatio)
+        if in_popout:
+            QTimer.singleShot(0, lambda: self.set_view(self.ctx.cfg.get("window_view", "stretch"), save=False))
         self.video.setStyleSheet("background: black;")
         self.msg = Placeholder()
         self.msg.clicked.connect(self._placeholder_clicked)
@@ -508,9 +530,31 @@ class CameraTile(QFrame):
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
         # words on the buttons when there's room; icons only (with tooltips) in small tiles
-        compact = self.width() < (500 if self.in_popout else 540)
-        for b in (self.btn_play, self.btn_mute, self.btn_pip, self.btn_pop, self.btn_fix):
+        compact = self.width() < (700 if self.in_popout else 540)
+        for b in (self.btn_play, self.btn_mute, self.btn_pip, self.btn_pop, self.btn_view, self.btn_full,
+                  self.btn_fix):
             theme.set_compact(b, compact)
+
+    def set_borderless(self, on: bool) -> None:
+        self.setStyleSheet("QFrame#tile { background: black; border: none; border-radius: 0; }" if on else
+                           f"QFrame#tile {{ background: {theme.PANEL}; border: 1px solid {theme.BORDER}; "
+                           f"border-radius: 12px; }}")
+
+    def set_view(self, key: str, save: bool = True) -> None:
+        """Stretch (fill, may widen the picture), fill (crop edges) or fit (black bars)."""
+        mode = {"stretch": Qt.IgnoreAspectRatio, "fill": Qt.KeepAspectRatioByExpanding}.get(key, Qt.KeepAspectRatio)
+        key = key if key in dict(VIEW_MODES) else "fit"
+        self.video.setAspectRatioMode(mode)
+        for k, act in self._view_acts.items():
+            act.setChecked(k == key)
+        theme.set_button(self.btn_view, "fullscreen", {"stretch": "Stretch", "fill": "Fill", "fit": "Fit"}[key])
+        self.btn_view.setToolTip("How the picture fills the window")
+        if save:
+            self.ctx.cfg.set("window_view", key)
+
+    def _toggle_window_full(self) -> None:
+        w = self.window()
+        w.showNormal() if w.isFullScreen() else w.showFullScreen()
 
     def mouseDoubleClickEvent(self, e) -> None:
         if not self.in_popout:
@@ -537,9 +581,10 @@ class CameraWindow(QWidget):
         self.setWindowIcon(theme.app_icon())
         self.setObjectName("page")
         self.tile = CameraTile(ctx, cam, stream="main", in_popout=True)
-        self.tile.pip_requested.connect(self.pip_requested)  # app moves it to the PiP and closes this
+        # the app moves the camera to the PiP and closes this window
+        self.tile.pip_requested.connect(lambda serial: self.pip_requested.emit(serial))
         theme.dark_titlebar(self)
-        lay = QVBoxLayout(self)
+        self._lay = lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
         lay.addWidget(self.tile)
         geo = ctx.cfg.get("popouts", {}).get(cam.serial)
@@ -553,6 +598,15 @@ class CameraWindow(QWidget):
 
     def _toggle_full(self) -> None:
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
+    def changeEvent(self, e) -> None:
+        super().changeEvent(e)
+        # full screen: edge to edge, no margin or rounded border round the picture
+        full = self.isFullScreen()
+        m = 0 if full else 6
+        self._lay.setContentsMargins(m, m, m, m)
+        self.tile.set_borderless(full)
+        theme.set_button(self.tile.btn_full, "fullscreen", "Exit full screen" if full else "Full screen")
 
     def showEvent(self, e) -> None:
         super().showEvent(e)

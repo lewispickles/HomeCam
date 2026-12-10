@@ -544,7 +544,7 @@ class SettingsView(QWidget):
         save.setObjectName("primary")
         save.clicked.connect(self._save_app)
         from . import __version__
-        self.a_upd = QCheckBox("Check for updates automatically (once a day)")
+        self.a_upd = QCheckBox("Check for updates automatically (at start and every few hours)")
         self.a_upd.setChecked(bool(c.get("update_auto", True)))
         upd_btn = QPushButton("Check for updates")
         upd_btn.clicked.connect(lambda: getattr(self.ctx, "check_updates", lambda manual=True: None)(True))

@@ -25,13 +25,13 @@ HomeCam shows your EZVIZ cameras in a clean, modern window that works properly w
 | | Feature | What you get |
 |---|---|---|
 | 📺 | **Live view** | A camera grid that resizes cleanly, using each camera's light sub-stream. It streams straight from the camera over your Wi-Fi (RTSP) when it can, and through the EZVIZ cloud when it can't. Low-latency mode cuts the usual delay. |
-| 🪟 | **Own windows & picture-in-picture** | Pop any camera into its own window that works with Snap Layouts, Win+Arrow and FancyZones. Or use the always-on-top PiP: drag it to any monitor, resize it from any edge, and switch cameras from its drop-down. Cameras you switch away from keep running, so switching back is instant. |
+| 🪟 | **Own windows & picture-in-picture** | Pop any camera into its own full-quality window that works with Snap Layouts, Win+Arrow and FancyZones. It can stretch to fill widescreen monitors, or go full screen. Or use the always-on-top PiP: drag it to any monitor, resize it from any edge, and switch cameras from its drop-down. Cameras you switch away from keep running, so switching back is instant. |
 | 🔔 | **Events** | A timeline of detections with snapshots. Filter by day, camera and type (person, vehicle, motion, sound, doorbell). Click an event to jump straight to its recording. |
 | ☁️ | **CloudPlay** | Browse, stream and save your cloud recordings, with a progress bar, seeking and 0.5×–8× playback. It decrypts encrypted cameras' clips, including H.265 battery cameras. Clips are only kept if you press **Save**. |
 | 🕰️ | **Older recordings** | With a free EZVIZ developer key, open recordings beyond the newest 20 that EZVIZ normally lists. |
 | 📣 | **Notifications your way** | Choose which cameras and event types alert you, with a minimum gap between alerts and quiet hours. The doorbell can still get through during quiet hours. Snooze for an hour. Alerts can be a pop-up with the snapshot, a Windows notification, or both. |
 | 🛡️ | **Security mode** | Switch Home / Away from the sidebar or the tray. |
-| 🔄 | **Automatic updates** | Checks for new versions once a day, verifies the download against its published checksum, then updates and reopens itself. |
+| 🔄 | **Automatic updates** | Checks for new versions when it starts and every few hours, verifies the download against its published checksum, then updates and reopens itself. |
 | 🪶 | **Light on resources** | Streams pause while minimised or on another page. Battery cameras wake only when you look at them and sleep again afterwards. It lives quietly in the tray. |
 
 ## Supported cameras
