@@ -216,15 +216,16 @@ class CameraTile(QFrame):
         self.bat_pill = QLabel()
         for pl in (self.src_pill, self.bat_pill):
             pl.hide()
-        self.btn_play = theme.icon_button("play", "Start / stop", size=30, px=14)
-        self.btn_mute = theme.icon_button("mute", "Sound on / off", size=30, px=14)
-        self.btn_fix = theme.icon_button("more", "More options", size=30, px=14)
-        self.btn_pop = theme.icon_button("popout", "Open in its own window (works with Windows Snap)", size=30, px=14)
-        self.btn_pop.setVisible(not in_popout)
+        self.btn_play = theme.text_button("play", "Start", "Start / stop this camera")
+        self.btn_mute = theme.text_button("mute", "Sound off", "Turn the sound on or off")
+        self.btn_pip = theme.text_button("pip", "PiP", "Picture-in-picture: a small floating window on top")
+        self.btn_pop = theme.text_button("popout", "Window", "Open in its own window (works with Windows Snap)")
+        self.btn_fix = theme.text_button("more", "More", "More options")
         self.fix_menu = QMenu(self)
         self.fix_menu.addAction("Picture-in-picture (small floating window)",
                                 lambda: self.pip_requested.emit(self.cam.serial))
-        self.fix_menu.addAction("Open in its own window", lambda: self.popout_requested.emit(self.cam.serial))
+        if not in_popout:
+            self.fix_menu.addAction("Open in its own window", lambda: self.popout_requested.emit(self.cam.serial))
         self.fix_menu.addSeparator()
         dec = self.fix_menu.addMenu("Picture looks wrong? Video decoding")
         for label, mode in (("Automatic", "auto"), ("Not encrypted", "none"), ("Encrypted H.264", "h264"),
@@ -244,8 +245,10 @@ class CameraTile(QFrame):
         head.addSpacing(4)
         head.addWidget(self.btn_play)
         head.addWidget(self.btn_mute)
-        head.addWidget(self.btn_fix)
+        head.addWidget(self.btn_pip)
         head.addWidget(self.btn_pop)
+        head.addWidget(self.btn_fix)
+        self.btn_pop.setVisible(not in_popout)
 
         # body -------------------------------------------------------------
         self.video = QVideoWidget()
@@ -278,6 +281,7 @@ class CameraTile(QFrame):
         self.btn_play.clicked.connect(self.toggle)
         self.btn_mute.clicked.connect(self.toggle_mute)
         self.btn_pop.clicked.connect(lambda: self.popout_requested.emit(self.cam.serial))
+        self.btn_pip.clicked.connect(lambda: self.pip_requested.emit(self.cam.serial))
         self.update_camera(cam)
 
     # ---- state -------------------------------------------------------------
@@ -318,7 +322,7 @@ class CameraTile(QFrame):
         else:
             self.msg.set("play", "Click to start", "", "white", theme.ACCENT)
         self.body.setCurrentWidget(self.msg)
-        theme.set_icon(self.btn_play, "play", px=14)
+        theme.set_button(self.btn_play, "play", "Start")
 
     def _message(self, text: str, icon_name: str = "info", colour: str = theme.TEXT) -> None:
         title, _, sub = text.partition("\n")
@@ -337,7 +341,7 @@ class CameraTile(QFrame):
         self._wanted = True
         self._gen += 1
         gen = self._gen
-        theme.set_icon(self.btn_play, "stop", px=14)
+        theme.set_button(self.btn_play, "stop", "Stop")
         self._message("Connecting…", "refresh")
         self.state_changed.emit()
         cam, stream = self.cam, self.stream
@@ -411,7 +415,7 @@ class CameraTile(QFrame):
             return
         log(f"{self.cam.serial}: could not start: {err}")
         self._wanted = False
-        theme.set_icon(self.btn_play, "play", px=14)
+        theme.set_button(self.btn_play, "play", "Start")
         if err == "NEEDS_KEY":
             self._message("Click to unlock this camera\nIts video is encrypted — you only need to do this once.", "lock", theme.WARN)
             self._needs_key = True
@@ -472,7 +476,7 @@ class CameraTile(QFrame):
         self._muted = muted
         if self.audio is not None:
             self.audio.setMuted(muted)
-        theme.set_icon(self.btn_mute, "mute" if muted else "volume", px=14)
+        theme.set_button(self.btn_mute, "mute" if muted else "volume", "Sound off" if muted else "Sound on")
 
     def _battery_timeout(self) -> None:
         self.stop()
@@ -501,6 +505,13 @@ class CameraTile(QFrame):
     def contextMenuEvent(self, e) -> None:
         self.fix_menu.exec(e.globalPos())
 
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        # words on the buttons when there's room; icons only (with tooltips) in small tiles
+        compact = self.width() < (500 if self.in_popout else 540)
+        for b in (self.btn_play, self.btn_mute, self.btn_pip, self.btn_pop, self.btn_fix):
+            theme.set_compact(b, compact)
+
     def mouseDoubleClickEvent(self, e) -> None:
         if not self.in_popout:
             self.popout_requested.emit(self.cam.serial)
@@ -517,6 +528,7 @@ class CameraTile(QFrame):
 class CameraWindow(QWidget):
     """A camera in its own normal window (main stream)."""
     closed = Signal(str)
+    pip_requested = Signal(str)
 
     def __init__(self, ctx: Context, cam: Camera):
         super().__init__(None, Qt.Window)
@@ -525,6 +537,7 @@ class CameraWindow(QWidget):
         self.setWindowIcon(theme.app_icon())
         self.setObjectName("page")
         self.tile = CameraTile(ctx, cam, stream="main", in_popout=True)
+        self.tile.pip_requested.connect(self.pip_requested)  # app moves it to the PiP and closes this
         theme.dark_titlebar(self)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)

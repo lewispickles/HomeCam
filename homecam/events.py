@@ -205,7 +205,7 @@ class EventsView(QWidget):
         self.cam_box = QComboBox()
         self.cam_box.setMinimumWidth(170)
         self.cam_box.currentIndexChanged.connect(self._refilter)
-        self.btn_refresh = theme.icon_button("refresh", "Refresh", size=34, px=14, obj="ghost")
+        self.btn_refresh = theme.text_button("refresh", "Refresh", "Check for new events now", height=34)
         self.btn_refresh.clicked.connect(self.reload)
         bar = QHBoxLayout()
         bar.setSpacing(6)

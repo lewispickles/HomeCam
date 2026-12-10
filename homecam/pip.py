@@ -1,17 +1,20 @@
-"""Picture-in-picture: a small, borderless, always-on-top camera window.
+"""Picture-in-picture: one small, borderless, always-on-top window for cameras.
 
 - Hold left-click anywhere on it and drag to move it (to any monitor).
 - Drag a corner or edge to resize it.
-- Hover to see the camera name and buttons; double-click to toggle a bigger size.
-- Right-click for more options. Position and size are remembered per camera.
+- Hover to see the buttons. The camera name at the top-left is a drop-down:
+  pick another camera to switch to it. Cameras you've switched away from keep
+  streaming in the background, so switching back is instant.
+- Closing the PiP stops every camera in it.
+- Double-click to toggle a bigger size; right-click for more options.
 
 The video is drawn by this widget itself (via a QVideoSink) rather than a
 QVideoWidget, so mouse dragging always reaches the window.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, QSize, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QObject, QPoint, QRect, QSize, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
@@ -21,31 +24,22 @@ from .config import log
 from .workers import run_async
 
 EDGE = 10          # px from the border that counts as a resize handle
-MIN_SIZE = QSize(200, 120)
+BAR = 36           # height of the hover bar
+MIN_SIZE = QSize(220, 130)
 
 
-class PipWindow(QWidget):
-    closed = Signal(str)
-    open_full = Signal(str)
+class PipStream(QObject):
+    """One camera's stream inside the PiP (it keeps running when not shown)."""
+    changed = Signal(str)  # serial
 
-    def __init__(self, ctx, cam: Camera):
-        super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+    def __init__(self, ctx, cam: Camera, parent=None):
+        super().__init__(parent)
         self.ctx, self.cam, self.serial = ctx, cam, cam.serial
-        self.setWindowTitle(f"{ctx.display_name(cam.serial)} — PiP")
-        self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setMouseTracking(True)
-        self.setMinimumSize(MIN_SIZE)
-        self.setCursor(Qt.ArrowCursor)
-        self._frame: QImage | None = None
-        self._hover = False
-        self._msg = "Connecting…"
-        self._kind = ""
+        self.frame: QImage | None = None
+        self.msg = "Connecting…"
+        self.kind = ""
         self._gen = 0
-        self._wanted = False
-        self._press_pos: QPoint | None = None
-        self._big = False
-        self._normal_geo: QRect | None = None
-
+        self.wanted = False
         self.sink = QVideoSink(self)
         self.sink.videoFrameChanged.connect(self._on_frame)
         self.player = QMediaPlayer(self)
@@ -55,56 +49,18 @@ class PipWindow(QWidget):
         self.player.setVideoSink(self.sink)
         self.player.errorOccurred.connect(self._on_error)
         self.player.mediaStatusChanged.connect(self._on_status)
-
         self.retry = QTimer(self, singleShot=True, interval=6000, timeout=self.start)
-        self.hide_ui = QTimer(self, singleShot=True, interval=1800, timeout=self._unhover)
-        self.save_geo = QTimer(self, singleShot=True, interval=600, timeout=self._remember)
         self.battery_timer = QTimer(self, singleShot=True, timeout=self._battery_stop)
 
-        geo = ctx.cfg.get("pip", {}).get(cam.serial)
-        if geo and self._on_a_screen(QRect(*geo)):
-            self.setGeometry(*geo)
-        else:
-            self._default_place()
-
-    # ---- placement -----------------------------------------------------------
-    def _default_place(self) -> None:
-        scr = QApplication.primaryScreen().availableGeometry()
-        w, h = 400, 225
-        n = len(self.ctx.cfg.get("pip", {}))
-        self.setGeometry(scr.right() - w - 24, scr.bottom() - h - 24 - n * 30, w, h)
-
-    @staticmethod
-    def _on_a_screen(r: QRect) -> bool:
-        return any(s.availableGeometry().intersects(r) for s in QApplication.screens())
-
-    def _remember(self) -> None:
-        if self.isVisible() and not self._big:
-            g = self.geometry()
-            pips = self.ctx.cfg.data.setdefault("pip", {})
-            pips[self.serial] = [g.x(), g.y(), g.width(), g.height()]
-            self.ctx.cfg.save()
-
-    def moveEvent(self, e) -> None:
-        super().moveEvent(e)
-        self.save_geo.start()
-
-    def resizeEvent(self, e) -> None:
-        super().resizeEvent(e)
-        self.save_geo.start()
-
-    # ---- streaming ---------------------------------------------------------------
-    def showEvent(self, e) -> None:
-        super().showEvent(e)
-        if not self._wanted:
-            self.start()
+    def _changed(self) -> None:
+        self.changed.emit(self.serial)
 
     def start(self) -> None:
-        self._wanted = True
+        self.wanted = True
         self._gen += 1
         gen = self._gen
-        self._msg = "Connecting…"
-        self.update()
+        self.msg = "Connecting…"
+        self._changed()
         cam = self.ctx.backend.cameras.get(self.serial, self.cam)
         stream = self.ctx.cfg.get("pip_stream", "sub")
         run_async(lambda: self.ctx.resolve_url(cam, stream),
@@ -112,11 +68,11 @@ class PipWindow(QWidget):
 
     def _got(self, gen: int, res) -> None:
         kind, url = res
-        if gen != self._gen or not self._wanted:
+        if gen != self._gen or not self.wanted:
             if kind == "cloud":
                 self.ctx.proxies.release(self.serial)
             return
-        self._kind = kind
+        self.kind = kind
         try:
             from PySide6.QtMultimedia import QPlaybackOptions
             if self.ctx.cfg.get("low_latency", True):
@@ -130,54 +86,197 @@ class PipWindow(QWidget):
         if self.ctx.is_battery(self.cam):
             self.battery_timer.start(int(self.ctx.cfg.get("battery_view_minutes", 2)) * 60_000)
         log(f"{self.serial}: PiP started ({kind})")
+        self._changed()
 
     def _failed(self, gen: int, err: str) -> None:
         if gen != self._gen:
             return
-        self._wanted = False
-        self._msg = ("Unlock this camera in the main window first" if err == "NEEDS_KEY"
-                     else f"Couldn't connect — retrying\n{err}")
-        self.update()
+        self.wanted = False
+        self.msg = ("Unlock this camera in the main window first" if err == "NEEDS_KEY"
+                    else f"Couldn't connect — retrying\n{err}")
+        self._changed()
         if err != "NEEDS_KEY":
-            self._wanted = False
             self.retry.start()
 
     def stop(self) -> None:
         self._gen += 1
         self.retry.stop()
         self.battery_timer.stop()
-        was_cloud = self._kind == "cloud" and self._wanted
-        self._wanted = False
+        was_cloud = self.kind == "cloud" and self.wanted
+        self.wanted = False
         self.player.stop()
         self.player.setSource(QUrl())
         if was_cloud:
             self.ctx.proxies.release(self.serial)
-        self._kind = ""
+        self.kind = ""
 
     def _battery_stop(self) -> None:
         self.stop()
-        self._frame = None
-        self._msg = "Battery camera paused to save battery\nDouble-click to wake"
-        self.update()
+        self.frame = None
+        self.msg = "Battery camera paused to save battery\nDouble-click to wake"
+        self._changed()
 
     def _on_error(self, _e, text: str = "") -> None:
-        if self._wanted:
+        if self.wanted:
             log(f"{self.serial}: PiP player error: {text}")
             self.stop()
-            self._msg = "Reconnecting…"
-            self.update()
+            self.msg = "Reconnecting…"
+            self._changed()
             self.retry.start()
 
     def _on_status(self, status) -> None:
-        if status == QMediaPlayer.MediaStatus.EndOfMedia and self._wanted:
+        if status == QMediaPlayer.MediaStatus.EndOfMedia and self.wanted:
             self._on_error(None, "stream ended")
 
     def _on_frame(self, frame) -> None:
         img = frame.toImage()
         if not img.isNull():
-            self._frame = img
-            self._msg = ""
+            self.frame = img
+            if self.msg:
+                self.msg = ""
+            self._changed()
+
+
+class PipWindow(QWidget):
+    closed = Signal()
+    open_full = Signal(str)        # serial: open this camera in a normal window
+    streams_changed = Signal()     # cameras added/removed (for remembering them)
+
+    def __init__(self, ctx):
+        super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.ctx = ctx
+        self.setWindowTitle("HomeCam — picture-in-picture")
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setMouseTracking(True)
+        self.setMinimumSize(MIN_SIZE)
+        self.setCursor(Qt.ArrowCursor)
+        self.streams: dict[str, PipStream] = {}
+        self.current: str | None = None
+        self._muted = True
+        self._hover = False
+        self._press_pos: QPoint | None = None
+        self._big = False
+        self._normal_geo: QRect | None = None
+        self._closing = False
+
+        self.hide_ui = QTimer(self, singleShot=True, interval=1800, timeout=self._unhover)
+        self.save_geo = QTimer(self, singleShot=True, interval=600, timeout=self._remember)
+
+        geo = ctx.cfg.get("pip_window")
+        if not geo:  # older versions remembered one PiP per camera: reuse one of those
+            old = ctx.cfg.get("pip", {})
+            geo = next(iter(old.values()), None) if isinstance(old, dict) else None
+        if geo and self._on_a_screen(QRect(*geo)):
+            self.setGeometry(*geo)
+        else:
+            self._default_place()
+
+    # ---- cameras -------------------------------------------------------------------
+    def add_camera(self, cam: Camera) -> None:
+        """Show this camera (starting its stream if it isn't running yet)."""
+        s = self.streams.get(cam.serial)
+        if s is None:
+            s = PipStream(self.ctx, cam, self)
+            s.changed.connect(self._stream_changed)
+            self.streams[cam.serial] = s
+            s.start()
+            self.streams_changed.emit()
+        elif not s.wanted:
+            s.start()
+        self.show_camera(cam.serial)
+
+    def show_camera(self, serial: str) -> None:
+        if serial not in self.streams:
+            return
+        self.current = serial
+        for k, s in self.streams.items():  # only the camera on show is heard
+            s.audio.setMuted(self._muted or k != serial)
+        self.setWindowTitle(f"{self.ctx.display_name(serial)} — PiP")
+        self.ctx.cfg.set("pip_current", serial)
+        self.update()
+
+    def remove_camera(self, serial: str) -> None:
+        """Stop one camera; close the PiP if it was the last."""
+        s = self.streams.pop(serial, None)
+        if s is None:
+            return
+        s.stop()
+        s.deleteLater()
+        self.streams_changed.emit()
+        if not self.streams:
+            self.close()
+        elif self.current == serial:
+            self.show_camera(next(iter(self.streams)))
+
+    def _stream_changed(self, serial: str) -> None:
+        if serial == self.current:
             self.update()
+
+    @property
+    def stream(self) -> PipStream | None:
+        return self.streams.get(self.current) if self.current else None
+
+    # ---- placement -----------------------------------------------------------
+    def _default_place(self) -> None:
+        scr = QApplication.primaryScreen().availableGeometry()
+        w, h = 420, 236
+        self.setGeometry(scr.right() - w - 24, scr.bottom() - h - 24, w, h)
+
+    @staticmethod
+    def _on_a_screen(r: QRect) -> bool:
+        return any(s.availableGeometry().intersects(r) for s in QApplication.screens())
+
+    def _remember(self) -> None:
+        if self.isVisible() and not self._big:
+            g = self.geometry()
+            self.ctx.cfg.set("pip_window", [g.x(), g.y(), g.width(), g.height()])
+
+    def moveEvent(self, e) -> None:
+        super().moveEvent(e)
+        self.save_geo.start()
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self.save_geo.start()
+
+    # ---- the hover bar: camera drop-down and labelled buttons ------------------------
+    def _bar_font(self, bold=False) -> QFont:
+        f = QFont(self.font())
+        f.setPointSizeF(9)
+        f.setBold(bold)
+        return f
+
+    def _buttons(self):
+        """[(rect, key, glyph, label)] right to left; labels are dropped if it's too narrow."""
+        muted = self._muted
+        items = [("close", "close", "Close"), ("popout", "popout", "Window"),
+                 ("mute", "mute" if muted else "volume", "Sound off" if muted else "Sound on")]
+        fm = QFontMetrics(self._bar_font())
+        widths = [16 + 8 + fm.horizontalAdvance(lbl) + 14 for _k, _g, lbl in items]
+        labelled = sum(widths) + 150 <= self.width()
+        out, x = [], self.width() - 6
+        for (k, g, lbl), w in zip(items, widths):
+            w = w if labelled else 30
+            out.append((QRect(x - w, 4, w, BAR - 8), k, g, lbl if labelled else ""))
+            x -= w + 4
+        return out
+
+    def _picker_rect(self) -> QRect:
+        btns = self._buttons()
+        right = min(r.left() for r, *_ in btns) - 8 if btns else self.width() - 8
+        fm = QFontMetrics(self._bar_font(True))
+        name = self._picker_text()
+        w = min(fm.horizontalAdvance(name) + 40, max(60, right - 8))
+        return QRect(6, 4, w, BAR - 8)
+
+    def _picker_text(self) -> str:
+        if not self.current:
+            return "Choose camera"
+        name = self.ctx.display_name(self.current)
+        s = self.stream
+        if s is not None and s.kind:
+            name += " · " + ("LAN" if s.kind == "rtsp" else "Cloud")
+        return name
 
     # ---- drawing ------------------------------------------------------------------
     def paintEvent(self, _e) -> None:
@@ -189,32 +288,45 @@ class PipWindow(QWidget):
         path.addRoundedRect(r.adjusted(0, 0, -1, -1), 10, 10)
         p.setClipPath(path)
         p.fillRect(r, QColor("#000000"))
-        if self._frame is not None:
-            img = self._frame.scaled(r.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        s = self.stream
+        if s is not None and s.frame is not None:
+            img = s.frame.scaled(r.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
             p.drawImage((r.width() - img.width()) // 2, (r.height() - img.height()) // 2, img)
-        if self._msg:
+        msg = s.msg if s is not None else "No camera"
+        if msg:
             p.setPen(QColor(theme.MUTED))
             f = QFont(self.font())
             f.setPointSizeF(9.5)
             p.setFont(f)
-            p.drawText(r.adjusted(12, 12, -12, -12), Qt.AlignCenter | Qt.TextWordWrap, self._msg)
+            p.drawText(r.adjusted(12, BAR, -12, -12), Qt.AlignCenter | Qt.TextWordWrap, msg)
         if self._hover:
-            # top bar with the name and buttons
-            p.fillRect(QRect(0, 0, r.width(), 34), QColor(0, 0, 0, 150))
+            p.fillRect(QRect(0, 0, r.width(), BAR), QColor(0, 0, 0, 165))
+            mouse = self.mapFromGlobal(QCursor.pos())
+            # camera drop-down
+            pr = self._picker_rect()
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 46 if pr.contains(mouse) else 26))
+            p.drawRoundedRect(pr, 7, 7)
             p.setPen(QColor("white"))
-            f = QFont(self.font())
-            f.setPointSizeF(9.5)
-            f.setBold(True)
-            p.setFont(f)
-            name = self.ctx.display_name(self.serial)
-            if self._kind:
-                name += "  ·  " + ("LAN" if self._kind == "rtsp" else "Cloud")
-            p.drawText(QRect(12, 0, r.width() - 110, 34), Qt.AlignVCenter | Qt.AlignLeft,
-                       p.fontMetrics().elidedText(name, Qt.ElideRight, r.width() - 120))
-            ic = theme.icon_font(13)
-            p.setFont(ic)
-            for rect, g in self._buttons():
-                p.drawText(rect, Qt.AlignCenter, theme.glyph(g))
+            p.setFont(self._bar_font(True))
+            text = p.fontMetrics().elidedText(self._picker_text(), Qt.ElideRight, pr.width() - 34)
+            p.drawText(pr.adjusted(10, 0, -24, 0), Qt.AlignVCenter | Qt.AlignLeft, text)
+            p.setFont(theme.icon_font(9))
+            p.drawText(QRect(pr.right() - 22, pr.top(), 18, pr.height()), Qt.AlignCenter, theme.glyph("down"))
+            # labelled buttons
+            for rect, _k, g, lbl in self._buttons():
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(255, 255, 255, 46 if rect.contains(mouse) else 26))
+                p.drawRoundedRect(rect, 7, 7)
+                p.setPen(QColor("white"))
+                if lbl:
+                    p.setFont(theme.icon_font(11))
+                    p.drawText(QRect(rect.left() + 8, rect.top(), 16, rect.height()), Qt.AlignCenter, theme.glyph(g))
+                    p.setFont(self._bar_font())
+                    p.drawText(rect.adjusted(28, 0, -8, 0), Qt.AlignVCenter | Qt.AlignLeft, lbl)
+                else:
+                    p.setFont(theme.icon_font(12))
+                    p.drawText(rect, Qt.AlignCenter, theme.glyph(g))
             # resize grip hint
             p.setPen(QPen(QColor(255, 255, 255, 140), 2))
             br = r.bottomRight()
@@ -225,12 +337,6 @@ class PipWindow(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(r.adjusted(0, 0, -1, -1), 10, 10)
         p.end()
-
-    def _buttons(self):
-        w = self.width()
-        mute = "mute" if self.audio.isMuted() else "volume"
-        return [(QRect(w - 34, 2, 30, 30), "close"), (QRect(w - 66, 2, 30, 30), "popout"),
-                (QRect(w - 98, 2, 30, 30), mute)]
 
     # ---- mouse: drag to move, edges/corners to resize -----------------------------------
     def _edges_at(self, pos: QPoint):
@@ -259,6 +365,16 @@ class PipWindow(QWidget):
             return Qt.SizeVerCursor
         return Qt.SizeAllCursor
 
+    def _control_at(self, pos: QPoint) -> str | None:
+        if not self._hover:
+            return None
+        if self._picker_rect().contains(pos):
+            return "picker"
+        for rect, k, *_ in self._buttons():
+            if rect.contains(pos):
+                return k
+        return None
+
     def enterEvent(self, e) -> None:
         self._hover = True
         self.hide_ui.stop()
@@ -278,25 +394,24 @@ class PipWindow(QWidget):
         pos = e.position().toPoint()
         if not self._hover:
             self._hover = True
-            self.update()
-        over_button = any(rect.contains(pos) for rect, _ in self._buttons()) if self._hover else False
         edges = self._edges_at(pos)
-        if over_button:
+        if self._control_at(pos):
             self.setCursor(Qt.PointingHandCursor)
         elif edges:
             self.setCursor(self._cursor_for(edges))
         else:
             self.setCursor(Qt.SizeAllCursor)
+        self.update()
         super().mouseMoveEvent(e)
 
     def mousePressEvent(self, e) -> None:
         if e.button() != Qt.LeftButton:
             return super().mousePressEvent(e)
         pos = e.position().toPoint()
-        for rect, g in self._buttons():
-            if self._hover and rect.contains(pos):
-                self._click_button(g)
-                return
+        ctl = self._control_at(pos)
+        if ctl:
+            self._click(ctl)
+            return
         edges = self._edges_at(pos)
         handle = self.windowHandle()
         # native move/resize: works across monitors, with Windows' own snapping
@@ -312,10 +427,12 @@ class PipWindow(QWidget):
         super().mouseReleaseEvent(e)
 
     def mouseDoubleClickEvent(self, e) -> None:
-        if not self._wanted:
-            self.start()
+        if self._control_at(e.position().toPoint()):
             return
-        # toggle between its normal size and a larger one
+        s = self.stream
+        if s is not None and not s.wanted:
+            s.start()
+            return
         if not self._big:
             self._normal_geo = self.geometry()
             scr = self.screen().availableGeometry()
@@ -330,21 +447,49 @@ class PipWindow(QWidget):
                 self.setGeometry(self._normal_geo)
             self._big = False
 
-    def _click_button(self, g: str) -> None:
-        if g == "close":
+    def _click(self, key: str) -> None:
+        if key == "close":
             self.close()
-        elif g == "popout":
-            self.open_full.emit(self.serial)
-            self.close()
-        elif g in ("mute", "volume"):
-            self.audio.setMuted(not self.audio.isMuted())
-            self.update()
+        elif key == "popout" and self.current:
+            self.open_full.emit(self.current)  # the app moves it out of the PiP
+        elif key == "mute":
+            self.toggle_mute()
+        elif key == "picker":
+            self._camera_menu().exec(self.mapToGlobal(self._picker_rect().bottomLeft() + QPoint(0, 4)))
+
+    def toggle_mute(self) -> None:
+        self._muted = not self._muted
+        if self.current:
+            self.show_camera(self.current)
+        self.update()
+
+    def _camera_menu(self) -> QMenu:
+        m = QMenu(self)
+        m.setToolTipsVisible(True)
+        cams = sorted(self.ctx.backend.cameras.values(), key=lambda c: self.ctx.display_name(c.serial).lower())
+        for cam in cams:
+            running = cam.serial in self.streams and self.streams[cam.serial].wanted
+            label = self.ctx.display_name(cam.serial)
+            if not cam.online:
+                label += "  (offline)"
+            elif running and cam.serial != self.current:
+                label += "  · running"
+            act = m.addAction(label, lambda c=cam: self.add_camera(c))
+            act.setCheckable(True)
+            act.setChecked(cam.serial == self.current)
+            act.setEnabled(cam.online or cam.serial in self.streams)
+        if len(self.streams) > 1 and self.current:
+            m.addSeparator()
+            m.addAction(f"Stop {self.ctx.display_name(self.current)} (keep the others)",
+                        lambda s=self.current: self.remove_camera(s))
+        return m
 
     def contextMenuEvent(self, e) -> None:
         m = QMenu(self)
-        m.addAction("Open in a normal window", lambda: (self.open_full.emit(self.serial), self.close()))
-        m.addAction("Sound on" if self.audio.isMuted() else "Sound off",
-                    lambda: (self.audio.setMuted(not self.audio.isMuted()), self.update()))
+        m.addMenu(self._camera_menu()).setText("Switch camera")
+        if self.current:
+            m.addAction("Open in a normal window", lambda: self.open_full.emit(self.current))
+        m.addAction("Sound on" if self._muted else "Sound off", self.toggle_mute)
         sz = m.addMenu("Size")
         for label, w in (("Small", 320), ("Medium", 480), ("Large", 720)):
             sz.addAction(label, lambda w=w: self.resize(w, int(w * 9 / 16)))
@@ -354,14 +499,17 @@ class PipWindow(QWidget):
             act.setCheckable(True)
             act.setChecked(self.ctx.cfg.get("pip_stream", "sub") == key)
         m.addSeparator()
-        m.addAction("Reconnect", lambda: (self.stop(), self.start()))
-        m.addAction("Close", self.close)
+        if self.stream is not None:
+            m.addAction("Reconnect", lambda s=self.stream: (s.stop(), s.start()))
+        m.addAction("Close (stops all cameras)", self.close)
         m.exec(e.globalPos())
 
     def _set_quality(self, key: str) -> None:
         self.ctx.cfg.set("pip_stream", key)
-        self.stop()
-        self.start()
+        for s in self.streams.values():
+            if s.wanted:
+                s.stop()
+                s.start()
 
     def keyPressEvent(self, e) -> None:
         if e.key() == Qt.Key_Escape:
@@ -371,6 +519,8 @@ class PipWindow(QWidget):
 
     def closeEvent(self, e) -> None:
         self._remember()
-        self.stop()
-        self.closed.emit(self.serial)
+        self._closing = True
+        for s in list(self.streams.values()):
+            s.stop()
+        self.closed.emit()
         super().closeEvent(e)

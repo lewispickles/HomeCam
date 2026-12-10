@@ -46,6 +46,7 @@ GLYPHS = {
     "chevron_left": "", "chevron_right": "", "warning": "", "info": "",
     "person": "", "car": "", "motion": "", "sound": "",
     "doorbell": "", "other": "", "startall": "", "stopall": "",
+    "down": "", "pip": "",
 }
 _FALLBACK = {
     "live": "▦", "events": "◷", "cloud": "☁", "settings": "⚙", "play": "▶", "stop": "■",
@@ -55,7 +56,7 @@ _FALLBACK = {
     "fullscreen": "⛶", "close": "✕", "check": "✓", "picture": "🖼", "lock": "🔒",
     "grid": "▦", "single": "□", "chevron_left": "‹", "chevron_right": "›", "warning": "⚠",
     "info": "ⓘ", "person": "👤", "car": "🚗", "motion": "〰", "sound": "🔊", "doorbell": "🔔",
-    "other": "•", "startall": "▶", "stopall": "■",
+    "other": "•", "startall": "▶", "stopall": "■", "down": "▾", "pip": "⧉",
 }
 _icon_family: str | None = None
 _ui_family = "Segoe UI"
@@ -119,6 +120,34 @@ def icon_button(name: str, tip: str = "", size: int = 32, px: int = 15, colour: 
     return b
 
 
+def text_button(name: str, text: str, tip: str = "", height: int = 30, px: int = 13,
+                colour: str = TEXT, obj: str = "labelbtn") -> QPushButton:
+    """A button with an icon and a word or two, so it's obvious what it does."""
+    b = QPushButton(text)
+    b.setObjectName(obj)
+    b.setIcon(icon(name, colour, px))
+    b.setIconSize(QSize(px, px))
+    b.setFixedHeight(height)
+    b.setToolTip(tip or text)
+    b.setCursor(Qt.PointingHandCursor)
+    b.setProperty("full_text", text)
+    return b
+
+
+def set_button(button: QPushButton, name: str, text: str, colour: str = TEXT, px: int = 13) -> None:
+    """Change a labelled button's icon and words together."""
+    set_icon(button, name, colour, px)
+    button.setProperty("full_text", text)
+    if button.text():
+        button.setText(text)
+    button.setToolTip(text)
+
+
+def set_compact(button: QPushButton, compact: bool) -> None:
+    """Icon only (when space is short) or icon and words."""
+    button.setText("" if compact else (button.property("full_text") or ""))
+
+
 def set_icon(button: QPushButton, name: str, colour: str = TEXT, px: int = 15) -> None:
     button.setIcon(icon(name, colour, px))
     button.setIconSize(QSize(px, px))
@@ -155,6 +184,12 @@ QPushButton#iconbtn {{ background: transparent; border: none; border-radius: 8px
 QPushButton#iconbtn:hover {{ background: rgba(255,255,255,0.08); }}
 QPushButton#iconbtn:checked {{ background: {ACCENT_SOFT}; }}
 QPushButton#iconbtn::menu-indicator {{ image: none; width: 0; }}
+QPushButton#labelbtn {{ background: rgba(255,255,255,0.05); border: 1px solid {BORDER}; border-radius: 8px;
+    padding: 0 10px; font-size: 9pt; }}
+QPushButton#labelbtn:hover {{ background: rgba(255,255,255,0.10); border-color: #3a4150; }}
+QPushButton#labelbtn:pressed {{ background: {ACCENT_SOFT}; }}
+QPushButton#labelbtn:disabled {{ color: {MUTED}; }}
+QPushButton#labelbtn::menu-indicator {{ image: none; width: 0; }}
 QPushButton#nav {{ background: transparent; border: none; text-align: left; padding: 9px 12px; border-radius: 8px;
                    font-size: 10.5pt; color: {MUTED}; }}
 QPushButton#nav:hover {{ background: {PANEL2}; color: {TEXT}; }}

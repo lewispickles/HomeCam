@@ -31,7 +31,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("HomeCam")
         self.setWindowIcon(theme.app_icon())
         self.popouts: dict[str, CameraWindow] = {}
-        self.pips: dict = {}
+        self.pip = None  # the one picture-in-picture window (holds any number of cameras)
         self.poller: EventPoller | None = None
         self._quitting = False
 
@@ -216,8 +216,11 @@ class MainWindow(QMainWindow):
                 if serial in cams:
                     self.open_popout(serial)
             for serial in self.ctx.cfg.get("open_pips", []):
-                if serial in cams and serial not in self.pips:
+                if serial in cams and not (self.pip is not None and serial in self.pip.streams):
                     self.open_pip(serial)
+            cur = self.ctx.cfg.get("pip_current")
+            if self.pip is not None and cur in self.pip.streams:
+                self.pip.show_camera(cur)
         if self.pages.currentIndex() == 3 and cams:
             self.go(0)
 
@@ -227,7 +230,7 @@ class MainWindow(QMainWindow):
             self.poller.stop()
             self.poller.wait(3000)
             self.poller = None
-        for w in list(self.popouts.values()) + list(self.pips.values()):
+        for w in list(self.popouts.values()) + ([self.pip] if self.pip is not None else []):
             w.close()
         self.ctx.proxies.stop_all()
         self.cam_timer.stop()
@@ -290,54 +293,63 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     # ---- pop-outs ----------------------------------------------------------------
+    def _stop_other_views(self, serial: str, keep: str) -> None:
+        """A camera plays in one place at a time: opening it in a window or the PiP
+        stops it in the grid and wherever else it was open."""
+        tile = self.live.tiles.get(serial)
+        if tile is not None and tile.active:
+            tile.stop()
+        if keep != "window" and serial in self.popouts:
+            self.popouts[serial].close()
+        if keep != "pip" and self.pip is not None and serial in self.pip.streams:
+            self.pip.remove_camera(serial)  # closes the PiP if it was the only camera
+
     def open_popout(self, serial: str) -> None:
+        cam = self.ctx.backend.cameras.get(serial)
+        if not cam:
+            return
+        self._stop_other_views(serial, keep="window")
         if serial in self.popouts:
             w = self.popouts[serial]
             w.showNormal()
             w.raise_()
             w.activateWindow()
+            if not w.tile.active:
+                w.tile.autostart()
             return
-        cam = self.ctx.backend.cameras.get(serial)
-        if not cam:
-            return
-        # free the grid tile's cloud stream for battery cameras (one viewer is plenty)
-        tile = self.live.tiles.get(serial)
-        if tile and self.ctx.is_battery(cam):
-            tile.stop()
         w = CameraWindow(self.ctx, cam)
         w.closed.connect(self._popout_closed)
+        w.pip_requested.connect(self.open_pip)
         self.popouts[serial] = w
         self._remember_popouts()
         w.show()
 
     def open_pip(self, serial: str) -> None:
-        """A small always-on-top floating window for one camera."""
+        """Show a camera in the floating picture-in-picture window. Cameras already in
+        it keep running; the drop-down on the PiP switches between them."""
         from .pip import PipWindow
-        if serial in self.pips:
-            w = self.pips[serial]
-            w.show()
-            w.raise_()
-            return
         cam = self.ctx.backend.cameras.get(serial)
         if not cam:
             return
-        tile = self.live.tiles.get(serial)
-        if tile and self.ctx.is_battery(cam):
-            tile.stop()  # one viewer is plenty for a battery camera
-        w = PipWindow(self.ctx, cam)
-        w.closed.connect(self._pip_closed)
-        w.open_full.connect(self.open_popout)
-        self.pips[serial] = w
-        self._remember_pips()
-        w.show()
+        self._stop_other_views(serial, keep="pip")
+        if self.pip is None:
+            self.pip = PipWindow(self.ctx)
+            self.pip.closed.connect(self._pip_closed)
+            self.pip.open_full.connect(self.open_popout)
+            self.pip.streams_changed.connect(self._remember_pips)
+        self.pip.add_camera(cam)
+        self.pip.show()
+        self.pip.raise_()
 
-    def _pip_closed(self, serial: str) -> None:
-        self.pips.pop(serial, None)
+    def _pip_closed(self) -> None:
+        self.pip = None
         if not self._quitting:
             self._remember_pips()
 
     def _remember_pips(self) -> None:
-        self.ctx.cfg.set("open_pips", list(self.pips))
+        if self._quitting and self.pip is None:
+            return
+        self.ctx.cfg.set("open_pips", list(self.pip.streams) if self.pip is not None else [])
 
     def _popout_closed(self, serial: str) -> None:
         self.popouts.pop(serial, None)
@@ -573,7 +585,7 @@ class MainWindow(QMainWindow):
         self._save_geometry()
         self._remember_popouts()
         self._remember_pips()
-        for w in list(self.popouts.values()) + list(self.pips.values()):
+        for w in list(self.popouts.values()) + ([self.pip] if self.pip is not None else []):
             w.close()
         self.live.stop_all()
         if self.poller:

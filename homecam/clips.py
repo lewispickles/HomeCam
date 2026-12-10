@@ -173,11 +173,13 @@ class ClipsView(QWidget):
         self._stream = None   # {"clip", "total_ms", "offset_ms"} while streaming a recording
         self.time_lbl = QLabel("0:00 / 0:00")
         self.time_lbl.setObjectName("sub")
-        self.btn_play = theme.icon_button("play", "Play / pause", size=36, px=16)
+        self.btn_play = theme.text_button("play", "Play", "Play / pause", height=34, px=14)
+        self.btn_play.setMinimumWidth(84)
         self.btn_play.clicked.connect(self._toggle)
-        self.btn_back = theme.icon_button("chevron_left", "Back 10 s", size=32, px=13)
+        self.btn_back = theme.text_button("chevron_left", "10 s", "Back 10 seconds", height=34)
         self.btn_back.clicked.connect(lambda: self.seek(max(0, self.position_ms() - 10_000)))
-        self.btn_fwd = theme.icon_button("chevron_right", "Forward 10 s", size=32, px=13)
+        self.btn_fwd = theme.text_button("chevron_right", "10 s", "Forward 10 seconds", height=34)
+        self.btn_fwd.setLayoutDirection(Qt.RightToLeft)  # arrow after the words
         self.btn_fwd.clicked.connect(lambda: self.seek(self.position_ms() + 10_000))
         self.speed = QComboBox()
         for sp in ("0.5×", "1×", "2×", "4×", "8×"):
@@ -185,9 +187,9 @@ class ClipsView(QWidget):
         self.speed.setCurrentIndex(1)
         self.speed.setToolTip("Playback speed")
         self.speed.currentIndexChanged.connect(lambda _i: self.player.setPlaybackRate(self.speed.currentData()))  # noqa
-        self.btn_save = theme.icon_button("save", "Save clip as…", size=32, px=14)
+        self.btn_save = theme.text_button("save", "Save", "Save this clip to keep it", height=34)
         self.btn_save.clicked.connect(self._save)
-        self.btn_folder = theme.icon_button("folder", "Open the clips folder", size=32, px=14)
+        self.btn_folder = theme.text_button("folder", "Saved clips", "Open the folder of saved clips", height=34)
         self.btn_folder.clicked.connect(self._open_folder)
         ctl = QHBoxLayout()
         ctl.setSpacing(6)
@@ -754,7 +756,7 @@ class ClipsView(QWidget):
         playing = st == QMediaPlayer.PlaybackState.PlayingState
         if getattr(self, "_icon_playing", None) != playing:
             self._icon_playing = playing
-            theme.set_icon(self.btn_play, "pause" if playing else "play", px=16)
+            theme.set_button(self.btn_play, "pause" if playing else "play", "Pause" if playing else "Play", px=14)
 
     def _toggle(self) -> None:
         if not self._stream and self.player.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia:
