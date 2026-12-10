@@ -145,15 +145,39 @@ def download(rel: Release, progress=None) -> Path:
 
 
 def launch_installer(path: Path) -> None:
-    """Run the installer silently into the same place HomeCam is installed now.
-    The installer closes HomeCam if needed and reopens it when done."""
+    """Run the installer silently into the folder HomeCam is installed in now, but only
+    once this HomeCam has completely exited. Otherwise its files (and those of its
+    stream helpers) are still in use, can't be replaced, and the update is only half
+    done. A hidden PowerShell waits for this process to end, then starts the
+    installer; the installer reopens HomeCam when it's finished."""
+    import base64
+    import os
     app_dir = Path(sys.executable).resolve().parent
     local = Path.home() / "AppData" / "Local"
     scope = "/CURRENTUSER" if str(app_dir).lower().startswith(str(local).lower()) else "/ALLUSERS"
-    args = [str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", scope,
-            f"/DIR={app_dir}"]
-    log(f"starting installer: {' '.join(args[1:])}")
-    subprocess.Popen(args, close_fds=True, creationflags=0x00000008 | 0x00000200)  # DETACHED, NEW_GROUP
+    q = lambda v: str(v).replace("'", "''")  # PowerShell single-quoted string
+    args = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", scope, f'/DIR="{app_dir}"']
+    script = (
+        f"$p = {os.getpid()}\n"
+        "try { Wait-Process -Id $p -Timeout 60 -ErrorAction Stop } catch {}\n"
+        "Start-Sleep -Milliseconds 800\n"
+        f"Start-Process -FilePath '{q(path)}' -ArgumentList @({', '.join(repr_ps(a) for a in args)})\n"
+    )
+    log(f"update: installer will start once HomeCam has closed ({' '.join(args)})")
+    try:
+        enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                          "-WindowStyle", "Hidden", "-EncodedCommand", enc],
+                         close_fds=True, creationflags=0x08000000 | 0x00000200)  # NO_WINDOW, NEW_GROUP
+    except OSError as e:  # no PowerShell: start it directly (the installer closes HomeCam itself)
+        log(f"update: PowerShell unavailable ({e}); starting the installer directly")
+        subprocess.Popen([str(path)] + [a.replace('"', "") if a.startswith("/DIR=") else a for a in args],
+                         close_fds=True, creationflags=0x00000008 | 0x00000200)
+
+
+def repr_ps(value: str) -> str:
+    """A PowerShell single-quoted string literal."""
+    return "'" + str(value).replace("'", "''") + "'"
 
 
 def mark_checked(cfg) -> None:

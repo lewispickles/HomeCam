@@ -51,6 +51,25 @@ Filename: "{app}\HomeCam.exe"; Description: "Open HomeCam now"; Flags: nowait po
 Filename: "{app}\HomeCam.exe"; Flags: nowait; Check: WizardSilent
 
 [Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+  AppDir, PsDir: String;
+begin
+  { Updating: stop anything still running from HomeCam's folder (HomeCam itself, its
+    stream helper and FFmpeg) so every file can be replaced. }
+  Result := '';
+  AppDir := ExpandConstant('{app}');
+  PsDir := AppDir;
+  StringChangeEx(PsDir, '''', '''''', True);  { a ' in the path, doubled for PowerShell }
+  if DirExists(AppDir) then
+    Exec('powershell.exe',
+      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command "' +
+      'Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ''' + PsDir + '\*'' } | ' +
+      'Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 700"',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   { HomeCam's own "Start with Windows" setting uses the same entry: remove it too.

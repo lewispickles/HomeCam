@@ -164,6 +164,7 @@ class MainWindow(QMainWindow):
         self._update_busy = False
         ctx.check_updates = self.check_for_updates
         QTimer.singleShot(15_000, lambda: self._auto_update_check(at_start=True))
+        QTimer.singleShot(4_000, self._confirm_update)
         self.upd_timer = QTimer(self, interval=3 * 3600_000, timeout=self._auto_update_check)
         self.upd_timer.start()
 
@@ -479,6 +480,31 @@ class MainWindow(QMainWindow):
         if self.ctx.cfg.get("update_auto", True) and (at_start or updater.due(self.ctx.cfg)):
             self.check_for_updates(manual=False)
 
+    def _confirm_update(self) -> None:
+        """After an in-app update: say it worked, or offer to try again if it didn't."""
+        from . import __version__, updater
+        pend = self.ctx.cfg.get("update_pending")
+        if not isinstance(pend, dict):
+            return
+        self.ctx.cfg.set("update_pending", None)
+        to = str(pend.get("to") or "")
+        if not updater.is_newer(to, __version__):  # running the new version (or newer)
+            log(f"update to {__version__} confirmed")
+            self.tray.showMessage("HomeCam updated", f"You're now on HomeCam {__version__}.", theme.app_icon(), 6000)
+            self.status.showMessage(f"Updated to HomeCam {__version__}")
+            return
+        log(f"update to {to} didn't finish (still {__version__})")
+        box = QMessageBox(self)
+        box.setWindowTitle("HomeCam update")
+        box.setIcon(QMessageBox.Warning)
+        box.setText(f"The update to HomeCam {to} didn't finish — you're still on {__version__}.")
+        box.setInformativeText("This can happen if HomeCam was busy. Try again now?")
+        again = box.addButton("Try again", QMessageBox.AcceptRole)
+        box.addButton("Not now", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is again:
+            self.check_for_updates(manual=True)
+
     def check_for_updates(self, manual: bool = True) -> None:
         from . import __version__, updater
         if self._update_busy:
@@ -570,14 +596,18 @@ class MainWindow(QMainWindow):
         def done(path):
             timer.stop()
             dlg.setValue(1000)
-            dlg.setLabelText("Installing — HomeCam will reopen in a moment…")
+            dlg.setLabelText("Closing HomeCam to install — it will reopen in a moment…")
             try:
                 updater.launch_installer(path)
             except Exception as e:  # noqa: BLE001
                 dlg.close()
                 QMessageBox.warning(self, "HomeCam", f"Couldn't start the installer.\n\n{e}")
                 return
-            QTimer.singleShot(800, self.quit)
+            # remember what we're updating to, so the next start can confirm it worked
+            from . import __version__
+            self.ctx.cfg.set("update_pending", {"to": rel.version, "from": __version__})
+            self.ctx.exit_now = True  # don't wait on background downloads: the installer is waiting
+            QTimer.singleShot(200, self.quit)
 
         def failed(err):
             timer.stop()
@@ -672,5 +702,10 @@ def main(argv: list[str]) -> int:
     server.newConnection.connect(lambda: (server.nextPendingConnection(), win.bring_to_front()))
     app.aboutToQuit.connect(ctx.proxies.stop_all)
     rc = app.exec()
+    if getattr(ctx, "exit_now", False):
+        # updating: leave straight away (background jobs would hold the files the
+        # installer needs to replace); settings were saved when HomeCam closed
+        import os
+        os._exit(0)
     del win
     return rc
