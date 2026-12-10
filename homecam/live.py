@@ -529,6 +529,8 @@ class CameraTile(QFrame):
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
+        if getattr(self, "btn_fix", None) is None:  # still being built
+            return
         # words on the buttons when there's room; icons only (with tooltips) in small tiles
         compact = self.width() < (700 if self.in_popout else 540)
         for b in (self.btn_play, self.btn_mute, self.btn_pip, self.btn_pop, self.btn_view, self.btn_full,
@@ -584,6 +586,7 @@ class CameraWindow(QWidget):
         # the app moves the camera to the PiP and closes this window
         self.tile.pip_requested.connect(lambda serial: self.pip_requested.emit(serial))
         theme.dark_titlebar(self)
+        self._save_timer = QTimer(self, singleShot=True, interval=500, timeout=self._remember)
         self._lay = lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
         lay.addWidget(self.tile)
@@ -594,13 +597,16 @@ class CameraWindow(QWidget):
             self.resize(800, 480)
         QShortcut(QKeySequence("F11"), self, activated=self._toggle_full)
         QShortcut(QKeySequence("Esc"), self, activated=self.showNormal)
-        self._save_timer = QTimer(self, singleShot=True, interval=500, timeout=self._remember)
 
     def _toggle_full(self) -> None:
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
 
     def changeEvent(self, e) -> None:
         super().changeEvent(e)
+        # Qt also calls this while the window is being built (e.g. setting its title),
+        # before the layout and tile exist: only react once they do
+        if getattr(self, "_lay", None) is None or getattr(self, "tile", None) is None:
+            return
         # full screen: edge to edge, no margin or rounded border round the picture
         full = self.isFullScreen()
         m = 0 if full else 6
@@ -615,11 +621,13 @@ class CameraWindow(QWidget):
 
     def moveEvent(self, e) -> None:
         super().moveEvent(e)
-        self._save_timer.start()
+        if getattr(self, "_save_timer", None) is not None:
+            self._save_timer.start()
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
-        self._save_timer.start()
+        if getattr(self, "_save_timer", None) is not None:
+            self._save_timer.start()
 
     def _remember(self) -> None:
         if self.isVisible() and not self.isFullScreen() and not self.isMinimized():

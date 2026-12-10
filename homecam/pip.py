@@ -233,11 +233,13 @@ class PipWindow(QWidget):
 
     def moveEvent(self, e) -> None:
         super().moveEvent(e)
-        self.save_geo.start()
+        if getattr(self, "save_geo", None) is not None:  # not while it's being built
+            self.save_geo.start()
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
-        self.save_geo.start()
+        if getattr(self, "save_geo", None) is not None:
+            self.save_geo.start()
 
     # ---- the hover bar: camera drop-down and labelled buttons ------------------------
     def _bar_font(self, bold=False) -> QFont:

@@ -442,6 +442,8 @@ class MainWindow(QMainWindow):
 
     # ---- window behaviour ---------------------------------------------------------------
     def changeEvent(self, e) -> None:
+        if getattr(self, "clips", None) is None:  # still being built
+            return super().changeEvent(e)
         if e.type() == QEvent.WindowStateChange and self.ctx.cfg.get("pause_when_hidden", True):
             if self.isMinimized():
                 self.live.pause()
@@ -614,8 +616,15 @@ def _alive(obj) -> bool:
 def _log_uncaught(kind, value, tb) -> None:
     """Errors inside button handlers are otherwise silent: put them in the log."""
     import traceback
-    log("UNCAUGHT ERROR:\n" + "".join(traceback.format_exception(kind, value, tb)).rstrip())
-    sys.__excepthook__(kind, value, tb)
+    try:
+        log("UNCAUGHT ERROR:\n" + "".join(traceback.format_exception(kind, value, tb)).rstrip())
+    except Exception:
+        pass
+    if sys.stderr is not None:  # the installed app has no console
+        try:
+            sys.__excepthook__(kind, value, tb)
+        except Exception:
+            pass
 
 
 def main(argv: list[str]) -> int:
