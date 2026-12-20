@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__
-from .config import log, temp_dir
+from .config import _local_dir, log, logs_dir
 
 # The public repository releases come from.
 REPO = "lewispickles/HomeCam"
@@ -113,10 +113,26 @@ def _expected_hash(rel: Release) -> str:
     return want
 
 
+def updates_dir() -> Path:
+    """Where downloaded installers wait. Not the temp folder: HomeCam empties that
+    when it closes, which is exactly when the installer needs to start."""
+    return _local_dir("updates")
+
+
+def clean_updates(keep: str = "") -> None:
+    """Remove installers from earlier updates (once they're finished with)."""
+    try:
+        for f in updates_dir().glob("*"):
+            if f.name != keep:
+                f.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def download(rel: Release, progress=None) -> Path:
     """Download the installer to the temp folder and verify it. progress(got, total)."""
     want = _expected_hash(rel)
-    dst = temp_dir() / rel.exe_name
+    dst = updates_dir() / rel.exe_name
     part = dst.with_suffix(".part")
     h = hashlib.sha256()
     got = 0
@@ -157,11 +173,19 @@ def launch_installer(path: Path) -> None:
     scope = "/CURRENTUSER" if str(app_dir).lower().startswith(str(local).lower()) else "/ALLUSERS"
     q = lambda v: str(v).replace("'", "''")  # PowerShell single-quoted string
     args = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", scope, f'/DIR="{app_dir}"']
+    ulog = logs_dir() / "update.log"
     script = (
+        f"$log = '{q(ulog)}'\n"
+        "function Note($m) { Add-Content -Path $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m) }\n"
         f"$p = {os.getpid()}\n"
         "try { Wait-Process -Id $p -Timeout 60 -ErrorAction Stop } catch {}\n"
         "Start-Sleep -Milliseconds 800\n"
-        f"Start-Process -FilePath '{q(path)}' -ArgumentList @({', '.join(repr_ps(a) for a in args)})\n"
+        f"$exe = '{q(path)}'\n"
+        "if (-not (Test-Path -LiteralPath $exe)) { Note ('installer missing: ' + $exe); exit 1 }\n"
+        "try {\n"
+        f"  Start-Process -FilePath $exe -ArgumentList @({', '.join(repr_ps(a) for a in args)}) -ErrorAction Stop\n"
+        "  Note 'installer started'\n"
+        "} catch { Note ('installer failed to start: ' + $_) }\n"
     )
     log(f"update: installer will start once HomeCam has closed ({' '.join(args)})")
     try:

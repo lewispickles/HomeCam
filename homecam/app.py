@@ -488,6 +488,7 @@ class MainWindow(QMainWindow):
             return
         self.ctx.cfg.set("update_pending", None)
         to = str(pend.get("to") or "")
+        updater.clean_updates()  # the downloaded installer isn't needed any more
         if not updater.is_newer(to, __version__):  # running the new version (or newer)
             log(f"update to {__version__} confirmed")
             self.tray.showMessage("HomeCam updated", f"You're now on HomeCam {__version__}.", theme.app_icon(), 6000)
