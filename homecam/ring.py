@@ -25,7 +25,8 @@ from .config import data_dir, log
 
 PREFIX = "ring-"          # Ring devices appear in HomeCam as serial "ring-<device id>"
 POLL_S = 60               # history refresh (recordings ready, anything missed)
-POLL_S_NO_PUSH = 15   # history check when push notifications aren't working
+POLL_S_NO_PUSH = 3    # quick history check (last few events) when push isn't working
+RECENT = 5            # how many events the quick history check asks for
 GRAB_S = 20           # how long to wait for a picture from live video
 DINGS_S = 3               # "is anyone at the door right now?" quick check
 DINGS_S_WITH_PUSH = 10    # ...less often when Ring's push notifications are arriving
@@ -286,13 +287,32 @@ class RingService(QObject):
 
     # events: history (and a backup poll) ----------------------------------------------
     async def _poll_loop(self) -> None:
+        """Ring's history: in full every minute (recordings ready, anything missed) and,
+        while push notifications aren't working, a small check of just the latest few
+        events every few seconds. If Ring complains it slows down, then speeds up again."""
+        failures = 0
+        last_full = time.time()
         while True:
-            # without push, Ring's history is the safety net: check it more often
-            await asyncio.sleep(POLL_S if self.push_ok else POLL_S_NO_PUSH)
+            wait = POLL_S if self.push_ok else POLL_S_NO_PUSH
+            if failures:
+                wait = max(wait, min(120, POLL_S_NO_PUSH * 2 ** failures))
+            await asyncio.sleep(wait)
+            full = time.time() - last_full >= POLL_S
             try:
-                await self._poll_once(notify=True)
+                ok = await self._poll_once(notify=True, limit=50 if full else RECENT)
             except Exception as e:  # noqa: BLE001
                 log(f"Ring: history check failed: {e}")
+                ok = False
+            if full:
+                last_full = time.time()
+            if ok:
+                if failures:
+                    log("Ring: history checks are working again")
+                failures = 0
+            else:
+                failures += 1
+                if failures in (1, 5) or failures % 50 == 0:
+                    log(f"Ring: history check failed {failures}x; slowing down for a bit")
 
     def _live_twin(self, ev: Event) -> Event | None:
         """The same press already caught live (push / quick check), if any."""
@@ -303,17 +323,20 @@ class RingService(QObject):
                 return other
         return None
 
-    async def _poll_once(self, notify: bool) -> None:
+    async def _poll_once(self, notify: bool, limit: int = 50) -> bool:
         fresh: list[Event] = []
         changed = False
+        ok = True
         for serial in list(self.devices):
             dev = self._device(serial)
             if dev is None:
                 continue
             try:
-                history = await dev.async_history(limit=50)
+                history = await dev.async_history(limit=limit)
             except Exception as e:  # noqa: BLE001
-                log(f"Ring: couldn't read {self.device_name(serial)} history: {e}")
+                ok = False
+                if limit > RECENT:
+                    log(f"Ring: couldn't read {self.device_name(serial)} history: {e}")
                 continue
             for entry in history or []:
                 ev = self._event_from_history(serial, entry)
@@ -350,6 +373,7 @@ class RingService(QObject):
                         if ev.category == "doorbell":
                             self._ui(self.doorbell_pressed, ev.serial)
                         asyncio.ensure_future(self._picture(ev))
+        return ok
 
     def _event_from_history(self, serial: str, entry: dict) -> Event | None:
         cat = _category(entry.get("kind"), entry)
@@ -463,6 +487,13 @@ class RingService(QObject):
             if ev.key in self.events or ev.key in self._seen:
                 return
             self._seen.add(ev.key)
+            for other in list(self.events.values()):
+                # already caught from Ring's history under its own id: same press
+                if (other.serial == serial and "created_at" in other.raw
+                        and (other.category == cat or {other.category, cat} <= {"motion", "person"})
+                        and abs(other.time_ms - ev.time_ms) < 90_000):
+                    self._alias[ev.key] = other.key
+                    return
             self.events[ev.key] = ev
             late = max(0.0, time.time() - when)
             log(f"Ring: {kind} at {device or serial} (via {via}, {late:.1f}s after it happened)")
