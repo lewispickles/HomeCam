@@ -1165,8 +1165,24 @@ class EzvizBackend:
                 data = json.loads(data[data.index("{"):])
             except ValueError as e:
                 raise BackendError("EZVIZ didn't return LAN details for this camera.") from e
-        if not isinstance(data, dict) or not (data.get("endpoint") or {}).get("host"):
-            raise BackendError("EZVIZ didn't return a LAN address for this camera.")
+        if not isinstance(data, dict):
+            raise BackendError("EZVIZ didn't return LAN details for this camera.")
+        ep = data.get("endpoint")
+        if not isinstance(ep, dict):
+            ep = data["endpoint"] = {}
+        if not ep.get("host"):
+            # EZVIZ sometimes leaves it out (e.g. battery cameras): use the camera's own
+            # LAN IP from its device details, if EZVIZ lists one
+            cam = self.cameras.get(serial)
+            ip = self.cfg.cam(serial).get("rtsp_ip") or (cam.local_ip if cam else "")
+            if not ip:
+                raise BackendError("EZVIZ doesn't list a LAN address for this camera. Battery cameras "
+                                   "usually only stream through the cloud — wake it in the EZVIZ app and try "
+                                   "again, or set its IP under Advanced.")
+            ep["host"] = ip
+            ep.setdefault("command_port", 9010)
+            ep.setdefault("stream_port", 9020)
+            log(f"{serial}: EZVIZ gave no LAN address; using the camera's IP {ip}")
         path.write_text(json.dumps(data), encoding="utf-8")
         cache[serial] = data
         ep = data.get("endpoint") or {}
@@ -1182,11 +1198,16 @@ class EzvizBackend:
         mode, _, forced = mode.partition(":")  # "plain:main" = sub-stream requests use the main stream
         if forced:
             stream = forced
+        # every LAN stream needs its own local port: the library defaults to one fixed
+        # port, so a second camera streaming at the same time couldn't connect
+        port = free_local_port()
         cmd = self.cli_base(json_out=False) + [
             "stream", "local-sdk-dump", "--credentials-file", str(creds),
             "--duration", str(duration), "--format", fmt, "--output", output,
             "--ffmpeg-path", ffmpeg_exe(), "--socket-timeout", "10",
             "--receiver-stream-type", "SUB" if stream == "sub" else "MAIN",
+            "--receiver-port", str(port), "--receiver-ex-port", str(port),
+            "--local-sdk-ecdh-receiver-port", str(port),
         ]
         return cmd + self.LAN_MODES.get(mode, [])
 
@@ -1385,6 +1406,13 @@ def crypto_probe(data: bytes, code: str) -> str:
                     hits.append(f"{kname}/{mname}/skip{off}")
     notes.append("HIT " + ", ".join(hits) if hits else "no method matched")
     return "; ".join(notes)
+
+
+def free_local_port() -> int:
+    """A TCP port nothing on this PC is using right now."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sk:
+        sk.bind(("0.0.0.0", 0))
+        return sk.getsockname()[1]
 
 
 def video_decodes(path: Path) -> bool:
