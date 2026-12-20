@@ -352,6 +352,10 @@ class SettingsView(QWidget):
         self.f_stream.setCurrentIndex(max(0, self.f_stream.findData(c.get("grid_stream", "sub"))))
         self.f_hidden.setChecked(bool(c.get("hidden")))
         self.f_ip.setText(c.get("rtsp_ip", ""))
+        ezviz = not str(s).startswith("ring-")  # Ring doorbells: name, hide and order only
+        for wdg in (self.f_code, self.btn_getkey, self.f_source, self.btn_lantest, self.f_battery,
+                    self.f_stream, self.f_ip, self.f_template, self.f_user):
+            wdg.setEnabled(ezviz)
         self.f_user.setText(c.get("rtsp_user", "admin"))
         self.f_template.setText(c.get("rtsp_template", camera_defaults()["rtsp_template"]))
         if cam:

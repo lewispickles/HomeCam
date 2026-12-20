@@ -30,6 +30,8 @@ if not exist .venv (
 call .venv\Scripts\activate.bat
 python -m pip install --upgrade pip || goto :fail
 python -m pip install -r requirements.txt || goto :fail
+python -m pip install -r packaging\requirements-webrtc.txt || goto :fail
+python -m pip install --no-deps aiortc==1.15.0 || goto :fail
 echo.
 echo Done! Start HomeCam with run.bat
 pause

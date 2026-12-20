@@ -348,9 +348,6 @@ class EventsView(QWidget):
         self.cam_box.addItem("All cameras", None)
         for serial in cams:
             self.cam_box.addItem(self.ctx.display_name(serial), serial)
-        ring = getattr(self.ctx, "ring", None)
-        for serial in (ring.devices if ring is not None else {}):
-            self.cam_box.addItem(self.ctx.display_name(serial), serial)
         idx = self.cam_box.findData(cur)
         self.cam_box.setCurrentIndex(max(0, idx))
         self.cam_box.blockSignals(False)

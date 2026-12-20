@@ -182,7 +182,7 @@ class MainWindow(QMainWindow):
     # ---- start-up / sign-in ------------------------------------------------------
     def _wire_ring(self) -> None:
         r = self.ctx.ring
-        r.devices_changed.connect(lambda: (self.events.set_cameras(self.ctx.backend.cameras), self._build_tray_menu()))
+        r.devices_changed.connect(self._ring_devices)
         r.events_changed.connect(self.events.ring_changed)
         r.new_events.connect(self.on_new_events)
         r.doorbell_pressed.connect(lambda _s: self.ctx.chime.play())
@@ -192,6 +192,19 @@ class MainWindow(QMainWindow):
                                                     QMessageBox.information(self, "Ring recording", why)))
         r.state.connect(lambda kind, msg: self.status.showMessage(f"Ring: {msg}") if kind != "needs_code" else None)
         r.start()
+
+    def _ring_devices(self) -> None:
+        """Ring doorbells join the camera list (grid, windows, PiP, tray, alert rules)."""
+        from .backend import Camera
+        b = self.ctx.backend
+        new = {s: Camera(serial=s, name=d["name"], online=True, category="RING " + str(d.get("model") or ""))
+               for s, d in self.ctx.ring.devices.items()}
+        for s in list(b.extra_cameras):
+            if s not in new:
+                b.cameras.pop(s, None)
+        b.extra_cameras = new
+        b.cameras.update(new)
+        self.cameras_changed()
 
     def _ring_recording(self, ev, path: str) -> None:
         from .ring_ui import RingClipWindow
@@ -258,6 +271,8 @@ class MainWindow(QMainWindow):
         if not self.ctx.cfg.get("ezviz_lan", True):
             return
         for cam in self.ctx.backend.cameras.values():
+            if cam.serial.startswith("ring-"):
+                continue
             if cam.online and not self.ctx.is_battery(cam) and self.ctx.cfg.cam(cam.serial).get("source", "auto") in ("auto", "lan"):
                 run_async(lambda s=cam.serial: self.ctx.backend.lan_credentials(s), None, lambda _e: None)
 

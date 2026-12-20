@@ -182,7 +182,11 @@ class Context:
             bad[serial] = bad.get(serial, 0) + 1
 
     def resolve_url(self, cam: Camera, stream: str) -> tuple[str, str]:
-        """Blocking. Returns (kind, url) where kind is 'rtsp', 'lan' or 'cloud'."""
+        """Blocking. Returns (kind, url) where kind is 'rtsp', 'lan', 'ring' or 'cloud'."""
+        if cam.serial.startswith("ring-"):
+            if getattr(self, "ring", None) is None or not self.ring.signed_in:
+                raise RuntimeError("Sign in to Ring under Settings → Ring doorbell")
+            return "ring", f"ring://{cam.serial}"
         c = self.cfg.cam(cam.serial)
         code = self.cfg.code(cam.serial)
         ip = c.get("rtsp_ip") or cam.local_ip
@@ -380,11 +384,13 @@ class CameraTile(QFrame):
             self.bat_pill.hide()
         if self.kind:
             lan = self.kind in ("rtsp", "lan")
-            self.src_pill.setText("LAN" if lan else "Cloud")
+            ring = self.kind == "ring"
+            self.src_pill.setText("Ring" if ring else ("LAN" if lan else "Cloud"))
             self.src_pill.setStyleSheet(theme.pill("", "#1d3b2f" if lan else theme.ACCENT_SOFT,
                                                    theme.OK if lan else "#a9c1ff"))
-            self.src_pill.setToolTip("Streaming directly over your home network" if lan
-                                     else "Streaming through the EZVIZ cloud")
+            self.src_pill.setToolTip("Ring live view" if ring else
+                                     ("Streaming directly over your home network" if lan
+                                      else "Streaming through the EZVIZ cloud"))
             self.src_pill.show()
         else:
             self.src_pill.hide()
@@ -438,7 +444,7 @@ class CameraTile(QFrame):
         safe = url.split("@")[-1] if kind == "rtsp" else url
         log(f"{self.cam.serial} ({self.cam.name}): starting {kind} {self.stream} stream -> {safe}")
         self.update_camera(self.cam)
-        if kind == "lan":
+        if kind in ("lan", "ring"):
             self._start_lan()
         else:
             self._make_player()
@@ -450,13 +456,17 @@ class CameraTile(QFrame):
 
     # ---- LAN: HomeCam's own low-latency decoder ------------------------------------------
     def _start_lan(self) -> None:
-        from .lanplayer import LanPlayer
-        spec = self.ctx.lan_spec(self.cam.serial)
-        if not spec:
-            self._reconnect("LAN stream not ready — retrying…")
-            return
-        p = LanPlayer(self.cam.serial, spec["cmd"], spec["env"], spec["fmt"],
-                      max_width=0 if self.in_popout else 1280, parent=self)
+        width = 0 if self.in_popout else 1280
+        if self.kind == "ring":
+            from .ring_live import RingLivePlayer
+            p = RingLivePlayer(self.ctx.ring, self.cam.serial, max_width=width, parent=self)
+        else:
+            from .lanplayer import LanPlayer
+            spec = self.ctx.lan_spec(self.cam.serial)
+            if not spec:
+                self._reconnect("LAN stream not ready — retrying…")
+                return
+            p = LanPlayer(self.cam.serial, spec["cmd"], spec["env"], spec["fmt"], max_width=width, parent=self)
         p.frame.connect(self._lan_frame)
         p.started.connect(self._lan_started)
         p.failed.connect(lambda why, p=p: self._lan_stopped(p, why))
@@ -485,7 +495,8 @@ class CameraTile(QFrame):
     def _lan_stopped(self, p, why: str) -> None:
         if p is not self.lanp:
             return
-        self.ctx.lan_failed(self.cam.serial, why, p.got_video, p.fmt)
+        if p.fmt != "webrtc":
+            self.ctx.lan_failed(self.cam.serial, why, p.got_video, p.fmt)
         log(f"{self.cam.serial}: LAN stream stopped ({why})")
         if self._wanted:
             self._reconnect("Reconnecting…", delay=1500)

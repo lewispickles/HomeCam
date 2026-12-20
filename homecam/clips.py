@@ -247,7 +247,7 @@ class ClipsView(QWidget):
         cur = self.cam_box.currentData()
         self.cam_box.clear()
         for serial in cams:
-            if not self.ctx.cfg.cam(serial).get("hidden"):
+            if not self.ctx.cfg.cam(serial).get("hidden") and not str(serial).startswith("ring-"):
                 self.cam_box.addItem(self.ctx.display_name(serial), serial)
         idx = self.cam_box.findData(cur)
         if idx >= 0:

@@ -1,0 +1,10 @@
+# Ring live view's WebRTC component. aiortc itself is installed with --no-deps:
+# it declares PyAV < 18, but HomeCam needs PyAV 19 for the EZVIZ library. The
+# release build proves they work together with a real WebRTC call
+# (homecam-cli.exe --selftest-webrtc) before making the installer.
+aioice>=0.10.2,<1.0.0
+pylibsrtp>=0.10.0
+pyee>=13.0.0
+google-crc32c>=1.1
+pyopenssl>=25.0.0
+cryptography>=44.0.0

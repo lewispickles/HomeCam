@@ -30,7 +30,7 @@ HomeCam shows your EZVIZ cameras in a clean, modern window that works properly w
 | ☁️ | **CloudPlay** | Browse, stream and save your cloud recordings, with a progress bar, seeking and 0.5×–8× playback. It decrypts encrypted cameras' clips, including H.265 battery cameras. Clips are only kept if you press **Save**. |
 | 🕰️ | **Older recordings** | With a free EZVIZ developer key, open recordings beyond the newest 20 that EZVIZ normally lists. |
 | 📣 | **Notifications your way** | Choose which cameras and event types alert you, with a minimum gap between alerts and quiet hours. The doorbell can still get through during quiet hours. Snooze for an hour. Alerts can be a pop-up with the snapshot, a Windows notification, or both. |
-| 🛎️ | **Ring doorbell** | Sign in to Ring and the doorbell joins HomeCam: presses and motion appear in Events, alerts pop up instantly with a snapshot, a ding-dong plays on your PC, and recordings play in HomeCam (with Ring Protect). |
+| 🛎️ | **Ring doorbell** | Sign in to Ring and the doorbell becomes a camera: watch it live in the grid, its own window or the PiP. Presses and motion appear in Events, alerts pop up within seconds with a snapshot, a ding-dong plays on your PC, and recordings play in HomeCam (with Ring Protect). |
 | 🛡️ | **Security mode** | Switch Home / Away from the sidebar or the tray. |
 | 🔄 | **Automatic updates** | Checks for new versions when it starts and every few hours, verifies the download against its published checksum, then updates and reopens itself. |
 | 🪶 | **Light on resources** | Streams pause while minimised or on another page. Battery cameras wake only when you look at them and sleep again afterwards. It lives quietly in the tray. |
@@ -148,7 +148,7 @@ Library versions for release builds are pinned in `packaging/constraints.txt`. H
 - ✅ Windows installer and automatic updates
 - ✅ LAN view like the EZVIZ app, no RTSP setup
 - ✅ Ring doorbell: events, instant alerts, ding-dong, snapshots and recordings
-- ⬜ Ring doorbell live view
+- ✅ Ring doorbell live view
 - ⬜ Developer API usage counter and daily safety cap
 - ⬜ Automatic clean-up of old saved clips
 - ⬜ Lower-quality option for developer API playback
@@ -157,4 +157,4 @@ Library versions for release builds are pinned in `packaging/constraints.txt`. H
 
 ## Licence
 
-HomeCam is open source under the [MIT licence](LICENSE): you're free to use, change and share it. It comes with no warranty. Bundled components keep their own licences: Qt/PySide6 (LGPL), FFmpeg (LGPL/GPL), pyezvizapi (Apache 2.0) and python-ring-doorbell (LGPL).
+HomeCam is open source under the [MIT licence](LICENSE): you're free to use, change and share it. It comes with no warranty. Bundled components keep their own licences: Qt/PySide6 (LGPL), FFmpeg (LGPL/GPL), pyezvizapi (Apache 2.0) and python-ring-doorbell (LGPL) and aiortc (BSD).

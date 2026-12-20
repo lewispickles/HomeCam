@@ -180,6 +180,7 @@ class EzvizBackend:
         self.client = None
         self._lock = threading.RLock()
         self.cameras: dict[str, Camera] = {}
+        self.extra_cameras: dict[str, Camera] = {}  # Ring doorbells (added by the Ring service)
         self._push = None
 
     # ---- token ------------------------------------------------------------
@@ -311,6 +312,7 @@ class EzvizBackend:
                 category=str(st.get("device_sub_category") or st.get("device_category") or ""),
                 raw=st,
             )
+        cams.update(self.extra_cameras)
         self.cameras = cams
         return cams
 

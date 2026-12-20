@@ -75,7 +75,7 @@ class PipStream(QObject):
                 self.ctx.proxies.release(self.serial)
             return
         self.kind = kind
-        if kind == "lan":
+        if kind in ("lan", "ring"):
             self._start_lan()
             self._changed()
             return
@@ -96,12 +96,16 @@ class PipStream(QObject):
 
     # ---- LAN: HomeCam's own low-latency decoder ------------------------------------------
     def _start_lan(self) -> None:
-        from .lanplayer import LanPlayer
-        spec = self.ctx.lan_spec(self.serial)
-        if not spec:
-            self._on_error(None, "LAN stream not ready")
-            return
-        p = LanPlayer(self.serial, spec["cmd"], spec["env"], spec["fmt"], max_width=1280, parent=self)
+        if self.kind == "ring":
+            from .ring_live import RingLivePlayer
+            p = RingLivePlayer(self.ctx.ring, self.serial, max_width=1280, parent=self)
+        else:
+            from .lanplayer import LanPlayer
+            spec = self.ctx.lan_spec(self.serial)
+            if not spec:
+                self._on_error(None, "LAN stream not ready")
+                return
+            p = LanPlayer(self.serial, spec["cmd"], spec["env"], spec["fmt"], max_width=1280, parent=self)
         p.frame.connect(lambda vf, p=p: self.sink.setVideoFrame(vf) if p is self.lanp else None)
         p.failed.connect(lambda why, p=p: self._lan_stopped(p, why))
         p.audio.connect(self._lan_sound)
@@ -123,7 +127,8 @@ class PipStream(QObject):
     def _lan_stopped(self, p, why: str) -> None:
         if p is not self.lanp:
             return
-        self.ctx.lan_failed(self.serial, why, p.got_video, p.fmt)
+        if p.fmt != "webrtc":
+            self.ctx.lan_failed(self.serial, why, p.got_video, p.fmt)
         if self.wanted:
             self.stop()
             self.msg = "Reconnecting…"
@@ -335,7 +340,7 @@ class PipWindow(QWidget):
         name = self.ctx.display_name(self.current)
         s = self.stream
         if s is not None and s.kind:
-            name += " · " + ("LAN" if s.kind in ("rtsp", "lan") else "Cloud")
+            name += " · " + ({"rtsp": "LAN", "lan": "LAN", "ring": "Ring"}.get(s.kind, "Cloud"))
         return name
 
     # ---- drawing ------------------------------------------------------------------
