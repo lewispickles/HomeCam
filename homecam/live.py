@@ -133,34 +133,51 @@ class Context:
         return cam.is_battery
 
     def _try_lan(self, cam: Camera, stream: str, code: str) -> str:
-        """EZVIZ-app-style LAN view (no RTSP needed). Returns the relay URL, or ''
-        to fall back to the cloud. Gives up for this session after repeated failures."""
+        """EZVIZ-app-style LAN view (no RTSP needed). Prepares the direct stream and
+        returns a 'lan://' marker, or '' to fall back to the cloud. Gives up for this
+        session after repeated failures."""
         if not self.cfg.get("ezviz_lan", True):
             return ""
         serial = cam.serial
         bad = self.__dict__.setdefault("_lan_bad", {})
-        refresh = False
-        if self.proxies.lan_failed(serial):  # the last LAN stream sent nothing
-            bad[serial] = bad.get(serial, 0) + 1
-            refresh = True  # the local access key may have expired
         if bad.get(serial, 0) >= 2:
             return ""
+        refresh = bool(self.__dict__.setdefault("_lan_refresh", set()) & {serial})
         try:
             creds, data = self.backend.lan_credentials(serial, refresh=refresh)
+            self._lan_refresh.discard(serial)
             if not self.backend.lan_reachable(serial, data):
                 log(f"{serial}: LAN address {(data.get('endpoint') or {}).get('host')} not reachable "
                     "(away from home?) — using the cloud")
                 return ""
             flag = cam.raw.get("encrypted")
             lan_mode = self.backend.lan_find_mode(serial, stream, flag if isinstance(flag, bool) else None)
-            cmd = self.backend.lan_command(serial, creds, lan_mode, stream)
-            url = self.proxies.acquire_lan(serial, cmd, self.backend.lan_env(serial))
-            log(f"{serial} ({cam.name}): LAN view ({lan_mode}, {stream} stream)")
-            return url
+            fmt = self.cfg.cam(serial).get("lan_format") or "mpegps"
+            self.__dict__.setdefault("_lan_specs", {})[serial] = {
+                "cmd": self.backend.lan_command(serial, creds, lan_mode, stream, fmt=fmt),
+                "env": self.backend.lan_env(serial), "fmt": fmt}
+            log(f"{serial} ({cam.name}): LAN view ({lan_mode}, {stream} stream, {fmt})")
+            return f"lan://{serial}"
         except Exception as e:  # noqa: BLE001
             bad[serial] = bad.get(serial, 0) + 1
             log(f"{serial}: LAN view unavailable ({e}) — using the cloud")
             return ""
+
+    def lan_spec(self, serial: str) -> dict | None:
+        return self.__dict__.get("_lan_specs", {}).get(serial)
+
+    def lan_failed(self, serial: str, why: str, got_video: bool, fmt: str) -> None:
+        """A LAN stream stopped. Never showed a picture with the raw format: switch
+        this camera to the converted format. Otherwise count it (two strikes and
+        it's the cloud for this session) and get a fresh local key next time."""
+        if not got_video and fmt == "mpegps":
+            log(f"{serial}: raw LAN stream gave no picture ({why}); switching to the converted format")
+            self.cfg.set_cam(serial, {"lan_format": "mpegts"})
+            return
+        self.__dict__.setdefault("_lan_refresh", set()).add(serial)
+        if not got_video:
+            bad = self.__dict__.setdefault("_lan_bad", {})
+            bad[serial] = bad.get(serial, 0) + 1
 
     def resolve_url(self, cam: Camera, stream: str) -> tuple[str, str]:
         """Blocking. Returns (kind, url) where kind is 'rtsp', 'lan' or 'cloud'."""
@@ -329,6 +346,8 @@ class CameraTile(QFrame):
         # player -------------------------------------------------------------
         self.player = None      # created when a stream starts, freed when it stops (saves memory)
         self.audio = None
+        self.lanp = None        # LAN cameras: HomeCam's own low-latency decoder
+        self.lan_audio = None
         self._muted = True
 
         self.retry_timer = QTimer(self, singleShot=True)
@@ -417,12 +436,57 @@ class CameraTile(QFrame):
         safe = url.split("@")[-1] if kind == "rtsp" else url
         log(f"{self.cam.serial} ({self.cam.name}): starting {kind} {self.stream} stream -> {safe}")
         self.update_camera(self.cam)
-        self._make_player()
-        self._low_latency()
-        self.player.setSource(QUrl(url))
-        self.player.play()
+        if kind == "lan":
+            self._start_lan()
+        else:
+            self._make_player()
+            self._low_latency()
+            self.player.setSource(QUrl(url))
+            self.player.play()
         if self.ctx.is_battery(self.cam) and not self.in_popout:
             self.battery_timer.start(int(self.ctx.cfg.get("battery_view_minutes", 2)) * 60_000)
+
+    # ---- LAN: HomeCam's own low-latency decoder ------------------------------------------
+    def _start_lan(self) -> None:
+        from .lanplayer import LanPlayer
+        spec = self.ctx.lan_spec(self.cam.serial)
+        if not spec:
+            self._reconnect("LAN stream not ready — retrying…")
+            return
+        p = LanPlayer(self.cam.serial, spec["cmd"], spec["env"], spec["fmt"],
+                      max_width=0 if self.in_popout else 1280, parent=self)
+        p.frame.connect(self._lan_frame)
+        p.started.connect(self._lan_started)
+        p.failed.connect(lambda why, p=p: self._lan_stopped(p, why))
+        p.audio.connect(self._lan_sound)
+        p.set_muted(self._muted)
+        self.lanp = p
+        p.start()
+
+    def _lan_frame(self, vf) -> None:
+        if self.lanp is not None:
+            self.video.videoSink().setVideoFrame(vf)
+
+    def _lan_started(self) -> None:
+        if self._wanted:
+            self._playing = True
+            self.body.setCurrentWidget(self.video)
+
+    def _lan_sound(self, data: bytes) -> None:
+        if self._muted or self.lanp is None:
+            return
+        if self.lan_audio is None:
+            from .lanplayer import LanAudio
+            self.lan_audio = LanAudio(self)
+        self.lan_audio.push(data)
+
+    def _lan_stopped(self, p, why: str) -> None:
+        if p is not self.lanp:
+            return
+        self.ctx.lan_failed(self.cam.serial, why, p.got_video, p.fmt)
+        log(f"{self.cam.serial}: LAN stream stopped ({why})")
+        if self._wanted:
+            self._reconnect("Reconnecting…", delay=1500)
 
     def _make_player(self) -> None:
         if self.player is not None:
@@ -437,6 +501,14 @@ class CameraTile(QFrame):
 
     def _drop_player(self) -> None:
         """Release the decoder and its frame buffers completely."""
+        lp, self.lanp = getattr(self, "lanp", None), None
+        if lp is not None:
+            lp.stop()
+            lp.deleteLater()
+        la, self.lan_audio = getattr(self, "lan_audio", None), None
+        if la is not None:
+            la.stop()
+            la.deleteLater()
         p, a = self.player, self.audio
         self.player = None
         self.audio = None
@@ -534,6 +606,11 @@ class CameraTile(QFrame):
         self._muted = muted
         if self.audio is not None:
             self.audio.setMuted(muted)
+        if self.lanp is not None:
+            self.lanp.set_muted(muted)
+        if muted and self.lan_audio is not None:
+            self.lan_audio.stop()
+            self.lan_audio = None
         theme.set_button(self.btn_mute, "mute" if muted else "volume", "Sound off" if muted else "Sound on")
 
     def _battery_timeout(self) -> None:
@@ -554,11 +631,11 @@ class CameraTile(QFrame):
         if self._wanted:
             self._reconnect(f"{text or 'Stream error'} — retrying…")
 
-    def _reconnect(self, text: str) -> None:
+    def _reconnect(self, text: str, delay: int = 8000) -> None:
         self.stop()
         self._message(text, "refresh")
         if not self.ctx.is_battery(self.cam) or self.in_popout:
-            self.retry_timer.start(8000)
+            self.retry_timer.start(delay)
 
     def contextMenuEvent(self, e) -> None:
         self.fix_menu.exec(e.globalPos())

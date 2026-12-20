@@ -50,6 +50,8 @@ class PipStream(QObject):
         self.player.errorOccurred.connect(self._on_error)
         self.player.mediaStatusChanged.connect(self._on_status)
         self.retry = QTimer(self, singleShot=True, interval=6000, timeout=self.start)
+        self.lanp = None
+        self.lan_audio = None
         self.battery_timer = QTimer(self, singleShot=True, timeout=self._battery_stop)
 
     def _changed(self) -> None:
@@ -73,6 +75,10 @@ class PipStream(QObject):
                 self.ctx.proxies.release(self.serial)
             return
         self.kind = kind
+        if kind == "lan":
+            self._start_lan()
+            self._changed()
+            return
         try:
             from PySide6.QtMultimedia import QPlaybackOptions
             if self.ctx.cfg.get("low_latency", True):
@@ -87,6 +93,50 @@ class PipStream(QObject):
             self.battery_timer.start(int(self.ctx.cfg.get("battery_view_minutes", 2)) * 60_000)
         log(f"{self.serial}: PiP started ({kind})")
         self._changed()
+
+    # ---- LAN: HomeCam's own low-latency decoder ------------------------------------------
+    def _start_lan(self) -> None:
+        from .lanplayer import LanPlayer
+        spec = self.ctx.lan_spec(self.serial)
+        if not spec:
+            self._on_error(None, "LAN stream not ready")
+            return
+        p = LanPlayer(self.serial, spec["cmd"], spec["env"], spec["fmt"], max_width=1280, parent=self)
+        p.frame.connect(lambda vf, p=p: self.sink.setVideoFrame(vf) if p is self.lanp else None)
+        p.failed.connect(lambda why, p=p: self._lan_stopped(p, why))
+        p.audio.connect(self._lan_sound)
+        p.set_muted(self.audio.isMuted())
+        self.lanp = p
+        p.start()
+        if self.ctx.is_battery(self.cam):
+            self.battery_timer.start(int(self.ctx.cfg.get("battery_view_minutes", 2)) * 60_000)
+        log(f"{self.serial}: PiP started (lan)")
+
+    def _lan_sound(self, data: bytes) -> None:
+        if self.audio.isMuted() or self.lanp is None:
+            return
+        if self.lan_audio is None:
+            from .lanplayer import LanAudio
+            self.lan_audio = LanAudio(self)
+        self.lan_audio.push(data)
+
+    def _lan_stopped(self, p, why: str) -> None:
+        if p is not self.lanp:
+            return
+        self.ctx.lan_failed(self.serial, why, p.got_video, p.fmt)
+        if self.wanted:
+            self.stop()
+            self.msg = "Reconnecting…"
+            self._changed()
+            self.retry.start(1500)
+
+    def set_muted(self, muted: bool) -> None:
+        self.audio.setMuted(muted)
+        if self.lanp is not None:
+            self.lanp.set_muted(muted)
+        if muted and self.lan_audio is not None:
+            self.lan_audio.stop()
+            self.lan_audio = None
 
     def _failed(self, gen: int, err: str) -> None:
         if gen != self._gen:
@@ -104,6 +154,14 @@ class PipStream(QObject):
         self.battery_timer.stop()
         was_cloud = self.kind in ("cloud", "lan") and self.wanted
         self.wanted = False
+        lp, self.lanp = self.lanp, None
+        if lp is not None:
+            lp.stop()
+            lp.deleteLater()
+        la, self.lan_audio = self.lan_audio, None
+        if la is not None:
+            la.stop()
+            la.deleteLater()
         self.player.stop()
         self.player.setSource(QUrl())
         if was_cloud:
@@ -190,7 +248,7 @@ class PipWindow(QWidget):
             return
         self.current = serial
         for k, s in self.streams.items():  # only the camera on show is heard
-            s.audio.setMuted(self._muted or k != serial)
+            s.set_muted(self._muted or k != serial)
         self.setWindowTitle(f"{self.ctx.display_name(serial)} — PiP")
         self.ctx.cfg.set("pip_current", serial)
         self.update()

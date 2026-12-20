@@ -6,7 +6,7 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metada
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas, binaries, hidden = [], [], []
-for pkg in ("pyezvizapi", "imageio_ffmpeg", "keyring"):
+for pkg in ("pyezvizapi", "imageio_ffmpeg", "keyring", "av"):
     d, b, h = collect_all(pkg)
     datas += d; binaries += b; hidden += h
 for pkg in ("Crypto", "Cryptodome", "win32ctypes", "jaraco"):

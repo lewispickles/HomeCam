@@ -56,7 +56,8 @@ Tested with these models. Other EZVIZ Wi-Fi cameras should work too.
 On your home Wi-Fi, HomeCam connects straight to each camera, just like choosing **LAN** in the EZVIZ app:
 1. it asks EZVIZ for the camera's LAN address and a short-lived local key;
 2. it streams directly from the camera, using the camera's own protocol (ports 9010/9020);
-3. it decrypts the video locally with your saved camera code.
+3. it decrypts the video locally with your saved camera code;
+4. it decodes and shows each frame the moment it arrives, with no buffering, so LAN view is near-instant.
 
 There's nothing to switch on. To check a camera, use **Settings → Cameras → Test LAN connection**.
 

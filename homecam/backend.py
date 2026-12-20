@@ -1147,6 +1147,11 @@ class EzvizBackend:
     def lan_credentials(self, serial: str, refresh: bool = False) -> tuple[Path, dict]:
         """Blocking. LAN address + local access key for a camera (kept for this session
         in a private file; HomeCam deletes them when it closes)."""
+        locks = self.__dict__.setdefault("_lan_locks", {})
+        with locks.setdefault(serial, threading.Lock()):  # one fetch at a time per camera
+            return self._lan_credentials(serial, refresh)
+
+    def _lan_credentials(self, serial: str, refresh: bool) -> tuple[Path, dict]:
         path = self._lan_dir() / f"{serial}.json"
         cache = getattr(self, "_lan_creds", None)
         if cache is None:
@@ -1173,13 +1178,13 @@ class EzvizBackend:
         return port_open(str(ep.get("host") or ""), int(ep.get("command_port") or 9010), 1.5)
 
     def lan_command(self, serial: str, creds: Path, mode: str, stream: str = "main",
-                    duration: float = 0, output: str = "-") -> list[str]:
+                    duration: float = 0, output: str = "-", fmt: str = "mpegts") -> list[str]:
         mode, _, forced = mode.partition(":")  # "plain:main" = sub-stream requests use the main stream
         if forced:
             stream = forced
         cmd = self.cli_base(json_out=False) + [
             "stream", "local-sdk-dump", "--credentials-file", str(creds),
-            "--duration", str(duration), "--format", "mpegts", "--output", output,
+            "--duration", str(duration), "--format", fmt, "--output", output,
             "--ffmpeg-path", ffmpeg_exe(), "--socket-timeout", "10",
             "--receiver-stream-type", "SUB" if stream == "sub" else "MAIN",
         ]

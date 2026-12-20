@@ -212,6 +212,7 @@ class MainWindow(QMainWindow):
         else:
             self.poller.poke()
         self.cam_timer.start()
+        self._prefetch_lan()
         if self.ctx.cfg.get("reopen_popouts", True):
             for serial in self.ctx.cfg.get("open_popouts", []):
                 if serial in cams:
@@ -224,6 +225,15 @@ class MainWindow(QMainWindow):
                 self.pip.show_camera(cur)
         if self.pages.currentIndex() == 3 and cams:
             self.go(0)
+
+    def _prefetch_lan(self) -> None:
+        """Fetch each camera's LAN details in the background now, so pressing play
+        doesn't wait on EZVIZ."""
+        if not self.ctx.cfg.get("ezviz_lan", True):
+            return
+        for cam in self.ctx.backend.cameras.values():
+            if cam.online and not self.ctx.is_battery(cam) and self.ctx.cfg.cam(cam.serial).get("source", "auto") in ("auto", "lan"):
+                run_async(lambda s=cam.serial: self.ctx.backend.lan_credentials(s), None, lambda _e: None)
 
     def after_sign_out(self) -> None:
         self.set_connection("idle", "Not connected", "Sign in under Settings")
