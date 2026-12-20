@@ -50,6 +50,9 @@ class SettingsView(QWidget):
         self.tabs.addTab(self._cameras_tab(), "Cameras")
         self.tabs.addTab(_scroll(self._notify_tab()), "Notifications")
         self.tabs.addTab(_scroll(self._app_tab()), "App")
+        if getattr(ctx, "ring", None) is not None:
+            from .ring_ui import RingSettings
+            self.tabs.insertTab(2, _scroll(RingSettings(ctx, ctx.chime)), "Ring doorbell")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 22, 28, 22)
         lay.setSpacing(2)

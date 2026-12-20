@@ -6,7 +6,7 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metada
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas, binaries, hidden = [], [], []
-for pkg in ("pyezvizapi", "imageio_ffmpeg", "keyring", "av"):
+for pkg in ("pyezvizapi", "imageio_ffmpeg", "keyring", "av", "ring_doorbell", "firebase_messaging"):
     d, b, h = collect_all(pkg)
     datas += d; binaries += b; hidden += h
 for pkg in ("Crypto", "Cryptodome", "win32ctypes", "jaraco"):
@@ -14,7 +14,7 @@ for pkg in ("Crypto", "Cryptodome", "win32ctypes", "jaraco"):
         hidden += collect_submodules(pkg)
     except Exception:
         pass
-for pkg in ("keyring", "pyezvizapi", "imageio-ffmpeg"):
+for pkg in ("keyring", "pyezvizapi", "imageio-ffmpeg", "ring_doorbell", "firebase-messaging"):
     try:
         datas += copy_metadata(pkg)
     except Exception:

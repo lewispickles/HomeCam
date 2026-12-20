@@ -1,2 +1,2 @@
 """HomeCam — a lighter, friendlier desktop app for EZVIZ cameras."""
-__version__ = "1.5.1"
+__version__ = "1.6.0"

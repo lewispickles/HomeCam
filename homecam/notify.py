@@ -69,6 +69,7 @@ class Popup(QFrame):
         b_live = QPushButton("  View live")
         theme.set_icon(b_live, "live", px=13)
         b_live.clicked.connect(lambda: (self.live.emit(ev.serial), self.close()))
+        b_live.setVisible(not ev.serial.startswith("ring-"))  # Ring live view: a later version
         b_open = QPushButton("  Open event")
         b_open.setObjectName("primary")
         theme.set_icon(b_open, "events", "white", 13)

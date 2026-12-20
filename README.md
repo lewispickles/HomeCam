@@ -30,6 +30,7 @@ HomeCam shows your EZVIZ cameras in a clean, modern window that works properly w
 | ☁️ | **CloudPlay** | Browse, stream and save your cloud recordings, with a progress bar, seeking and 0.5×–8× playback. It decrypts encrypted cameras' clips, including H.265 battery cameras. Clips are only kept if you press **Save**. |
 | 🕰️ | **Older recordings** | With a free EZVIZ developer key, open recordings beyond the newest 20 that EZVIZ normally lists. |
 | 📣 | **Notifications your way** | Choose which cameras and event types alert you, with a minimum gap between alerts and quiet hours. The doorbell can still get through during quiet hours. Snooze for an hour. Alerts can be a pop-up with the snapshot, a Windows notification, or both. |
+| 🛎️ | **Ring doorbell** | Sign in to Ring and the doorbell joins HomeCam: presses and motion appear in Events, alerts pop up instantly with a snapshot, a ding-dong plays on your PC, and recordings play in HomeCam (with Ring Protect). |
 | 🛡️ | **Security mode** | Switch Home / Away from the sidebar or the tray. |
 | 🔄 | **Automatic updates** | Checks for new versions when it starts and every few hours, verifies the download against its published checksum, then updates and reopens itself. |
 | 🪶 | **Light on resources** | Streams pause while minimised or on another page. Battery cameras wake only when you look at them and sleep again afterwards. It lives quietly in the tray. |
@@ -80,7 +81,7 @@ If you've also switched on RTSP for a camera in the EZVIZ app, HomeCam uses that
 | "No CloudPlay clip found" for an old event | Add an EZVIZ developer key to reach recordings beyond the newest 20 |
 | Anything else | Logs are in `%LOCALAPPDATA%\HomeCam\logs`. They contain camera serials and IP addresses, so check them before sharing publicly. |
 
-> HomeCam is an independent project. It isn't made, endorsed or supported by EZVIZ. It uses the open-source [pyezvizapi](https://pypi.org/project/pyezvizapi/) library, which also powers Home Assistant's EZVIZ integration. If EZVIZ changes their servers, something may break until the library catches up.
+> HomeCam is an independent project. It isn't made, endorsed or supported by EZVIZ or Ring. It uses the open-source [pyezvizapi](https://pypi.org/project/pyezvizapi/) library, which also powers Home Assistant's EZVIZ integration. If EZVIZ changes their servers, something may break until the library catches up.
 
 ## For developers
 
@@ -146,6 +147,8 @@ Library versions for release builds are pinned in `packaging/constraints.txt`. H
 - ✅ Decryption of encrypted cloud clips (H.265 battery cameras)
 - ✅ Windows installer and automatic updates
 - ✅ LAN view like the EZVIZ app, no RTSP setup
+- ✅ Ring doorbell: events, instant alerts, ding-dong, snapshots and recordings
+- ⬜ Ring doorbell live view
 - ⬜ Developer API usage counter and daily safety cap
 - ⬜ Automatic clean-up of old saved clips
 - ⬜ Lower-quality option for developer API playback
@@ -154,4 +157,4 @@ Library versions for release builds are pinned in `packaging/constraints.txt`. H
 
 ## Licence
 
-HomeCam is open source under the [MIT licence](LICENSE): you're free to use, change and share it. It comes with no warranty. Bundled components keep their own licences: Qt/PySide6 (LGPL), FFmpeg (LGPL/GPL) and pyezvizapi (Apache 2.0).
+HomeCam is open source under the [MIT licence](LICENSE): you're free to use, change and share it. It comes with no warranty. Bundled components keep their own licences: Qt/PySide6 (LGPL), FFmpeg (LGPL/GPL), pyezvizapi (Apache 2.0) and python-ring-doorbell (LGPL).

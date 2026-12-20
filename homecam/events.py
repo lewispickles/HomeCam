@@ -47,6 +47,24 @@ class ImageCache:
         except Exception:
             pass
 
+    def ring_ready(self, key: str, data: bytes | None = None) -> None:
+        """A Ring snapshot arrived: keep it and update anything waiting for it."""
+        ring = getattr(self.ctx, "ring", None)
+        data = data or (ring.image(key) if ring is not None else None)
+        if not data:
+            return
+        self._remember(key, data)
+        h = hashlib.sha1(key.encode()).hexdigest()[:20]
+        try:
+            (cache_dir() / f"{h}.jpg").write_bytes(data)
+        except Exception:
+            pass
+        for cb in self.pending.pop(key, []):
+            try:
+                cb(data)
+            except RuntimeError:
+                pass  # that popup or row has gone
+
     def get(self, ev: Event, callback) -> None:
         """callback(bytes | None) on the GUI thread."""
         if ev.key in self.mem:
@@ -54,6 +72,20 @@ class ImageCache:
             callback(self.mem[ev.key])
             return
         p = self._path(ev)
+        if ev.serial.startswith("ring-") and not p.exists():
+            # Ring: the snapshot is taken when the bell is pressed and arrives a few
+            # seconds later; show a placeholder now and the picture when it's in
+            ring = getattr(self.ctx, "ring", None)
+            data = ring.image(ev.key) if ring is not None else None
+            if data:
+                self.ring_ready(ev.key, data)
+                callback(data)
+                return
+            import time as _t
+            if _t.time() * 1000 - ev.time_ms < 120_000:
+                self.pending.setdefault(ev.key, []).append(callback)
+            callback(None)
+            return
         if p.exists():
             data = p.read_bytes()
             self._remember(ev.key, data)
@@ -316,6 +348,9 @@ class EventsView(QWidget):
         self.cam_box.addItem("All cameras", None)
         for serial in cams:
             self.cam_box.addItem(self.ctx.display_name(serial), serial)
+        ring = getattr(self.ctx, "ring", None)
+        for serial in (ring.devices if ring is not None else {}):
+            self.cam_box.addItem(self.ctx.display_name(serial), serial)
         idx = self.cam_box.findData(cur)
         self.cam_box.setCurrentIndex(max(0, idx))
         self.cam_box.blockSignals(False)
@@ -341,8 +376,15 @@ class EventsView(QWidget):
 
     def _set_events(self, events: list[Event]) -> None:
         keep = self.cur.key if self.cur else None
-        self.events = events
+        self.base_events = list(events)
+        ring = getattr(self.ctx, "ring", None)
+        extra = ring.events_for(self.date.date().toPython()) if ring is not None else []
+        self.events = sorted(self.base_events + extra, key=lambda e: e.time_ms, reverse=True)
         self._refilter(keep=keep)
+
+    def ring_changed(self) -> None:
+        """Ring events arrived: re-merge them with the EZVIZ events for this day."""
+        self._set_events(getattr(self, "base_events", []))
 
     def _chips_changed(self) -> None:
         self.type_filter = {t for t, b in self.chip_btns.items() if b.isChecked()}
@@ -409,6 +451,9 @@ class EventsView(QWidget):
         for b in (self.btn_live, self.btn_clip, self.btn_save):
             b.setEnabled(True)
         self.btn_save.setEnabled(False)
+        ring = ev.serial.startswith("ring-")
+        self.btn_clip.setText("  Play Ring recording" if ring else "  Watch CloudPlay clip")
+        self.btn_live.setVisible(not ring)  # Ring live view: a later version
         colour = theme.CATEGORY_COLOURS.get(ev.category, theme.MUTED)
         self.info_title.setText(f"<span style='color:{colour}'>{EVENT_LABELS.get(ev.category)}</span>"
                                 f" · {self.ctx.display_name(ev.serial)}")

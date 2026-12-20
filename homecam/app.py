@@ -35,6 +35,11 @@ class MainWindow(QMainWindow):
         self.poller: EventPoller | None = None
         self._quitting = False
 
+        # Ring doorbell (optional): created first so every page can show its events
+        from .ring import Chime, RingService
+        ctx.ring = RingService(ctx.cfg, self)
+        ctx.chime = Chime(ctx.cfg, self)
+
         self.images = ImageCache(ctx)
         self.live = LiveView(ctx)
         self.events = EventsView(ctx, self.images)
@@ -175,7 +180,28 @@ class MainWindow(QMainWindow):
         self.conn_sub.setVisible(bool(sub))
 
     # ---- start-up / sign-in ------------------------------------------------------
+    def _wire_ring(self) -> None:
+        r = self.ctx.ring
+        r.devices_changed.connect(lambda: (self.events.set_cameras(self.ctx.backend.cameras), self._build_tray_menu()))
+        r.events_changed.connect(self.events.ring_changed)
+        r.new_events.connect(self.on_new_events)
+        r.doorbell_pressed.connect(lambda _s: self.ctx.chime.play())
+        r.image_ready.connect(lambda key: self.images.ring_ready(key))
+        r.recording_ready.connect(self._ring_recording)
+        r.recording_failed.connect(lambda ev, why: (self.status.showMessage(f"Ring recording: {why}"),
+                                                    QMessageBox.information(self, "Ring recording", why)))
+        r.state.connect(lambda kind, msg: self.status.showMessage(f"Ring: {msg}") if kind != "needs_code" else None)
+        r.start()
+
+    def _ring_recording(self, ev, path: str) -> None:
+        from .ring_ui import RingClipWindow
+        self.status.showMessage("Ring recording ready")
+        w = RingClipWindow(self.ctx, ev, path)
+        self._ring_windows = [x for x in getattr(self, "_ring_windows", []) if _alive(x)] + [w]
+        w.show()
+
     def startup(self) -> None:
+        self._wire_ring()
         if not self.ctx.backend.has_token():
             self.status.showMessage("Welcome! Sign in with your EZVIZ account to get started.")
             self.go(3)
@@ -286,6 +312,10 @@ class MainWindow(QMainWindow):
             self.events._lazy.start()
 
     def open_live(self, serial: str) -> None:
+        if str(serial).startswith("ring-"):  # Ring live view comes in a later version
+            self.bring_to_front()
+            self.go(1)
+            return
         self.bring_to_front()
         self.open_popout(serial)
 
@@ -295,6 +325,12 @@ class MainWindow(QMainWindow):
         self.events.show_event(ev)
 
     def find_clip(self, serial: str, when, ev=None) -> None:
+        if str(serial).startswith("ring-"):
+            if ev is not None:
+                from .config import temp_dir
+                self.status.showMessage("Downloading the Ring recording…")
+                self.ctx.ring.fetch_recording(ev, temp_dir())
+            return
         self.go(2)
         self.clips.find(serial, when, ev)
 
@@ -641,6 +677,7 @@ class MainWindow(QMainWindow):
             self.poller.wait(3000)
         self.ctx.proxies.stop_all()
         self.clips.shutdown()
+        self.ctx.ring.stop()
         self.tray.hide()
         QApplication.quit()
 

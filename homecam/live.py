@@ -120,6 +120,8 @@ class Context:
         self.proxies = proxies
 
     def display_name(self, serial: str) -> str:
+        if str(serial).startswith("ring-") and getattr(self, "ring", None) is not None:
+            return self.cfg.cam(serial).get("nickname") or self.ring.device_name(serial)
         nick = self.cfg.cam(serial).get("nickname")
         cam = self.backend.cameras.get(serial)
         return nick or (cam.name if cam else serial)
