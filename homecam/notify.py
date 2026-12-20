@@ -69,7 +69,6 @@ class Popup(QFrame):
         b_live = QPushButton("  View live")
         theme.set_icon(b_live, "live", px=13)
         b_live.clicked.connect(lambda: (self.live.emit(ev.serial), self.close()))
-        b_live.setVisible(not ev.serial.startswith("ring-"))  # Ring live view: a later version
         b_open = QPushButton("  Open event")
         b_open.setObjectName("primary")
         theme.set_icon(b_open, "events", "white", 13)
@@ -83,14 +82,21 @@ class Popup(QFrame):
         lay.addLayout(top)
         lay.addWidget(self.img)
         lay.addLayout(btns)
+        self.seconds = max(3, seconds)
         self.timer = QTimer(self, singleShot=True, timeout=self.close)
-        self.timer.start(max(3, seconds) * 1000)
+        self.timer.start(self.seconds * 1000)
 
     def set_image(self, data) -> None:
         pm = pixmap_from(data)
         if pm:
             from .events import rounded
             self.img.setPixmap(rounded(pm, self.img.size(), 8))
+            if self.ev.serial.startswith("ring-") and self.timer.isActive():
+                # the doorbell picture comes a few seconds after the alert: give it
+                # the full time on screen once it's in
+                self.timer.start(self.seconds * 1000)
+        elif self.ev.serial.startswith("ring-"):
+            self.img.setText("Getting the picture…")
         else:
             self.img.setText("no picture")
 

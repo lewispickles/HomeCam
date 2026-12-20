@@ -41,10 +41,16 @@ class RingLivePlayer(QObject):
         self._session = str(uuid.uuid4())
         self._busy = False       # a frame is being converted: skip the next rather than queue it
         self._resampler = None
+        self._grabs: list = []   # callbacks(jpeg bytes) waiting for the next picture
+        self.grab_only = False   # a hidden call made just to take the doorbell picture
 
     # ---- control (GUI thread) ---------------------------------------------------------
     def start(self) -> None:
         self.svc._submit(self._run())
+
+    def grab(self, callback) -> None:
+        """callback(jpeg bytes) with the next frame (called on the Ring thread)."""
+        self._grabs.append(callback)
 
     def stop(self) -> None:
         if self._stopped:
@@ -75,6 +81,7 @@ class RingLivePlayer(QObject):
             self._fail("Ring isn't connected")
             return
         t0 = time.time()
+        self.svc.players.add(self)
         try:
             servers = [RTCIceServer(urls=u) for u in (dev.get_ice_servers() or [])][:3]
         except Exception:
@@ -160,6 +167,19 @@ class RingLivePlayer(QObject):
                     self._fail("stream ended")
                 return
             if track.kind == "video":
+                if self._grabs:
+                    cbs, self._grabs = self._grabs, []
+                    jpeg = await loop.run_in_executor(None, self._to_jpeg, f)
+                    for cb in cbs:
+                        try:
+                            cb(jpeg)
+                        except Exception:
+                            pass
+                    if self.grab_only:
+                        self.stop()
+                        return
+                if self.grab_only:
+                    continue
                 if self._busy:
                     continue  # still drawing the last one: stay live, skip this frame
                 self._busy = True
@@ -182,6 +202,26 @@ class RingLivePlayer(QObject):
                 except Exception:
                     pass
 
+    @staticmethod
+    def _to_jpeg(f) -> bytes | None:
+        try:
+            from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+            w, h = f.width, f.height
+            if w > 1280:
+                h, w = max(2, int(h * 1280 / w) // 2 * 2), 1280
+            rgb = f.reformat(width=w, height=h, format="rgb24")
+            plane = rgb.planes[0]
+            img = QImage(bytes(plane), w, h, plane.line_size, QImage.Format_RGB888).copy()
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            buf.open(QIODevice.WriteOnly)
+            img.save(buf, "JPEG", 85)
+            buf.close()
+            return bytes(ba) or None
+        except Exception as e:  # noqa: BLE001
+            log(f"couldn't make a picture from Ring video: {e}")
+            return None
+
     def _to_frame(self, f):
         try:
             from PySide6.QtMultimedia import QVideoFrame
@@ -198,6 +238,13 @@ class RingLivePlayer(QObject):
             return None
 
     async def _close(self) -> None:
+        self.svc.players.discard(self)
+        for cb in self._grabs:
+            try:
+                cb(None)
+            except Exception:
+                pass
+        self._grabs = []
         pc, self._pc = self._pc, None
         if pc is not None:
             try:

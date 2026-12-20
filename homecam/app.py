@@ -327,10 +327,6 @@ class MainWindow(QMainWindow):
             self.events._lazy.start()
 
     def open_live(self, serial: str) -> None:
-        if str(serial).startswith("ring-"):  # Ring live view comes in a later version
-            self.bring_to_front()
-            self.go(1)
-            return
         self.bring_to_front()
         self.open_popout(serial)
 

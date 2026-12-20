@@ -7,7 +7,7 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metada
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas, binaries, hidden = [], [], []
 for pkg in ("pyezvizapi", "imageio_ffmpeg", "keyring", "av", "ring_doorbell", "firebase_messaging",
-            "aiortc", "aioice", "pylibsrtp", "google_crc32c", "pyee", "OpenSSL"):
+            "aiortc", "aioice", "pylibsrtp", "google_crc32c", "pyee", "OpenSSL", "http_ece"):
     try:
         d, b, h = collect_all(pkg)
     except Exception:

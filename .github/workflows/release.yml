@@ -57,6 +57,10 @@ jobs:
         run: build\dist\HomeCam\homecam-cli.exe --selftest-webrtc
         shell: cmd
 
+      - name: Check Ring push notifications' component is in the packaged app
+        run: build\dist\HomeCam\homecam-cli.exe --selftest-ring-push
+        shell: cmd
+
       - name: Make the installer
         shell: pwsh
         run: |

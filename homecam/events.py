@@ -82,7 +82,7 @@ class ImageCache:
                 callback(data)
                 return
             import time as _t
-            if _t.time() * 1000 - ev.time_ms < 120_000:
+            if _t.time() * 1000 - ev.time_ms < 600_000:
                 self.pending.setdefault(ev.key, []).append(callback)
             callback(None)
             return
@@ -450,7 +450,6 @@ class EventsView(QWidget):
         self.btn_save.setEnabled(False)
         ring = ev.serial.startswith("ring-")
         self.btn_clip.setText("  Play Ring recording" if ring else "  Watch CloudPlay clip")
-        self.btn_live.setVisible(not ring)  # Ring live view: a later version
         colour = theme.CATEGORY_COLOURS.get(ev.category, theme.MUTED)
         self.info_title.setText(f"<span style='color:{colour}'>{EVENT_LABELS.get(ev.category)}</span>"
                                 f" · {self.ctx.display_name(ev.serial)}")
