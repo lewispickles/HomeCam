@@ -145,6 +145,7 @@ class CloudProxies:
         self.procs: dict[str, tuple[subprocess.Popen, int]] = {}
         self.users: dict[str, int] = {}
         self.modes: dict[str, str] = {}
+        self.lan: dict[str, LanRelay] = {}
         self._lock = threading.Lock()
 
     def _port_for(self, serial: str) -> int:
@@ -191,6 +192,23 @@ class CloudProxies:
         self.release(serial)
         raise RuntimeError("Timed out waiting for the cloud stream.")
 
+    def acquire_lan(self, serial: str, cmd: list[str], env: dict) -> str:
+        """Start a LAN relay for this camera (one viewer at a time) and return its URL."""
+        with self._lock:
+            old = self.lan.pop(serial, None)
+        if old is not None:
+            old.stop()
+        relay = LanRelay(serial, cmd, env)
+        url = relay.start()
+        with self._lock:
+            self.lan[serial] = relay
+            self.users[serial] = self.users.get(serial, 0) + 1
+        return url
+
+    def lan_failed(self, serial: str) -> bool:
+        r = self.lan.get(serial)
+        return bool(r and r.failed.is_set())
+
     def release(self, serial: str) -> None:
         with self._lock:
             n = self.users.get(serial, 0) - 1
@@ -199,6 +217,9 @@ class CloudProxies:
                 entry = self.procs.pop(serial, None)
                 if entry:
                     _kill(entry[0])
+                relay = self.lan.pop(serial, None)
+                if relay is not None:
+                    relay.stop()
 
     def force_release(self, serial: str) -> None:
         with self._lock:
@@ -206,6 +227,9 @@ class CloudProxies:
             entry = self.procs.pop(serial, None)
             if entry:
                 _kill(entry[0])
+            relay = self.lan.pop(serial, None)
+        if relay is not None:
+            relay.stop()
 
     def stop_all(self) -> None:
         with self._lock:
@@ -213,6 +237,97 @@ class CloudProxies:
                 _kill(proc)
             self.procs.clear()
             self.users.clear()
+            relays = list(self.lan.values())
+            self.lan.clear()
+        for r in relays:
+            r.stop()
+        try:
+            self.backend.lan_forget()
+        except Exception:
+            pass
+
+
+class LanRelay:
+    """Serves one camera's direct LAN stream (EZVIZ-app style) to the player:
+    http://127.0.0.1:<port>/live.ts. Each player connection starts
+    `stream local-sdk-dump --output -` and copies its MPEG-TS to the player;
+    HomeCam owns that process and stops it when the player goes."""
+
+    def __init__(self, serial: str, cmd: list[str], env: dict):
+        self.serial, self.cmd, self.env = serial, cmd, env
+        self.proc: subprocess.Popen | None = None
+        self.server = None
+        self.port = 0
+        self.failed = threading.Event()
+        self._lock = threading.Lock()
+
+    def start(self) -> str:
+        import http.server
+        import socketserver
+        relay = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):  # quiet
+                pass
+
+            def do_GET(self):
+                relay._serve(self)
+
+        class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{self.port}/live.ts"
+
+    def _serve(self, handler) -> None:
+        import os as _os
+        with self._lock:
+            self._kill_proc()
+            logf = open(logs_dir() / f"lan_{self.serial}.log", "a", encoding="utf-8")
+            logf.write(f"--- {dt.datetime.now():%H:%M:%S} starting LAN stream\n")
+            logf.flush()
+            self.proc = proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=logf,
+                                                env=self.env, creationflags=CREATE_NO_WINDOW)
+        got = 0
+        try:
+            handler.send_response(200)
+            handler.send_header("Content-Type", "video/mp2t")
+            handler.send_header("Cache-Control", "no-cache")
+            handler.end_headers()
+            fd = proc.stdout.fileno()
+            while True:
+                chunk = _os.read(fd, 65536)
+                if not chunk:
+                    break
+                handler.wfile.write(chunk)
+                got += len(chunk)
+        except (OSError, ValueError):
+            pass  # the player went away
+        finally:
+            if got == 0:
+                self.failed.set()
+            with self._lock:
+                if self.proc is proc:
+                    self._kill_proc()
+
+    def _kill_proc(self) -> None:
+        if self.proc is not None:
+            _kill(self.proc)
+            self.proc = None
+
+    def stop(self) -> None:
+        with self._lock:
+            self._kill_proc()
+        if self.server is not None:
+            try:
+                self.server.shutdown()
+                self.server.server_close()
+            except Exception:
+                pass
+            self.server = None
 
 
 def _playable(path) -> bool:

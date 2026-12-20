@@ -1126,6 +1126,149 @@ class EzvizBackend:
             cmd += ["--decrypt-video", "--decrypt-codec", decode]
         return cmd
 
+    # ---- EZVIZ-app-style LAN view (no RTSP needed) --------------------------------------
+    # The EZVIZ app's "LAN" mode asks EZVIZ's cloud (CAS) for a short-lived local
+    # access key and the camera's LAN address, then streams straight from the camera
+    # on ports 9010/9020 using Hikvision's own protocol. pyezvizapi implements both
+    # steps: `stream local-sdk-keys` and `stream local-sdk-dump`.
+    LAN_MODES = {
+        "plain": [],
+        "plain-decrypt": ["--decrypt-video"],
+        "ecdh": ["--local-sdk-ecdh"],
+        "ecdh-decrypt": ["--local-sdk-ecdh", "--decrypt-video"],
+    }
+
+    def _lan_dir(self) -> Path:
+        from .config import cache_dir
+        d = cache_dir() / "lan"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def lan_credentials(self, serial: str, refresh: bool = False) -> tuple[Path, dict]:
+        """Blocking. LAN address + local access key for a camera (kept for this session
+        in a private file; HomeCam deletes them when it closes)."""
+        path = self._lan_dir() / f"{serial}.json"
+        cache = getattr(self, "_lan_creds", None)
+        if cache is None:
+            cache = self._lan_creds = {}
+        if not refresh and serial in cache and path.exists():
+            return path, cache[serial]
+        data = self.run_cli(["stream", "local-sdk-keys", "--serial", serial, "--no-media-key"],
+                            timeout=60, json_out=False, key_serial=serial)
+        if isinstance(data, str):
+            try:
+                data = json.loads(data[data.index("{"):])
+            except ValueError as e:
+                raise BackendError("EZVIZ didn't return LAN details for this camera.") from e
+        if not isinstance(data, dict) or not (data.get("endpoint") or {}).get("host"):
+            raise BackendError("EZVIZ didn't return a LAN address for this camera.")
+        path.write_text(json.dumps(data), encoding="utf-8")
+        cache[serial] = data
+        ep = data.get("endpoint") or {}
+        log(f"{serial}: LAN details: {ep.get('host')} ports {ep.get('command_port')}/{ep.get('stream_port')}")
+        return path, data
+
+    def lan_reachable(self, serial: str, data: dict) -> bool:
+        ep = data.get("endpoint") or {}
+        return port_open(str(ep.get("host") or ""), int(ep.get("command_port") or 9010), 1.5)
+
+    def lan_command(self, serial: str, creds: Path, mode: str, stream: str = "main",
+                    duration: float = 0, output: str = "-") -> list[str]:
+        mode, _, forced = mode.partition(":")  # "plain:main" = sub-stream requests use the main stream
+        if forced:
+            stream = forced
+        cmd = self.cli_base(json_out=False) + [
+            "stream", "local-sdk-dump", "--credentials-file", str(creds),
+            "--duration", str(duration), "--format", "mpegts", "--output", output,
+            "--ffmpeg-path", ffmpeg_exe(), "--socket-timeout", "10",
+            "--receiver-stream-type", "SUB" if stream == "sub" else "MAIN",
+        ]
+        return cmd + self.LAN_MODES.get(mode, [])
+
+    def lan_env(self, serial: str) -> dict:
+        env = self.cli_env(serial)
+        if env.get("HOMECAM_CAM_KEY"):
+            env["EZVIZ_LOCAL_MEDIA_KEY"] = env["HOMECAM_CAM_KEY"]  # decrypt with the saved code
+        return env
+
+    def lan_try(self, serial: str, creds: Path, mode: str, stream: str, seconds: int = 5) -> tuple[bool, str]:
+        """Record a few seconds over LAN with one variant; (works, description)."""
+        out = self._lan_dir() / f"probe_{serial}_{mode}_{stream}.ts"
+        out.unlink(missing_ok=True)
+        try:
+            r = subprocess.run(self.lan_command(serial, creds, mode, stream, seconds, str(out)),
+                               capture_output=True, text=True, errors="replace", timeout=seconds + 30,
+                               env=self.lan_env(serial), creationflags=CREATE_NO_WINDOW)
+            err = (r.stderr or "").strip().splitlines()
+            size = out.stat().st_size if out.exists() else 0
+            if size < 20_000:
+                return False, f"no video ({size} bytes){': ' + err[-1][:160] if err else ''}"
+            ok = video_decodes(out)
+            return ok, f"{size // 1024} KB in {seconds}s, " + ("picture decodes" if ok else "picture doesn't decode")
+        except subprocess.TimeoutExpired:
+            return False, "timed out"
+        finally:
+            out.unlink(missing_ok=True)
+
+    def lan_find_mode(self, serial: str, stream: str, encrypted: bool | None) -> str:
+        """Blocking: the first LAN variant that gives a working picture (remembered)."""
+        key = f"lan_mode_{stream}"
+        known = str(self.cfg.cam(serial).get(key) or "")
+        if known.partition(":")[0] in self.LAN_MODES:
+            return known
+        creds, _data = self.lan_credentials(serial)
+        order = ["plain", "plain-decrypt", "ecdh", "ecdh-decrypt"]
+        if encrypted:
+            order = ["plain-decrypt", "ecdh-decrypt", "plain", "ecdh"]
+        for mode in order:
+            ok, why = self.lan_try(serial, creds, mode, stream)
+            log(f"{serial}: LAN {mode} ({stream}): {why}")
+            if ok:
+                self.cfg.set_cam(serial, {key: mode})
+                return mode
+        if stream == "sub":  # some cameras only send their main stream over LAN
+            main = self.lan_find_mode(serial, "main", encrypted)
+            self.cfg.set_cam(serial, {key: f"{main}:main"})
+            return f"{main}:main"
+        raise BackendError("Couldn't get a picture over LAN with any connection type.")
+
+    def lan_test(self, serial: str, encrypted: bool | None) -> str:
+        """Blocking: a readable report for Settings → Cameras → Test LAN connection."""
+        lines = []
+        try:
+            creds, data = self.lan_credentials(serial, refresh=True)
+        except Exception as e:  # noqa: BLE001
+            return f"Couldn't get LAN details from EZVIZ: {e}"
+        ep = data.get("endpoint") or {}
+        lines.append(f"Camera's LAN address: {ep.get('host')} (ports {ep.get('command_port') or 9010}/"
+                     f"{ep.get('stream_port') or 9020})")
+        if not self.lan_reachable(serial, data):
+            lines.append("✗ This PC can't reach the camera on the local network. Is it on the same Wi-Fi?")
+            return "\n".join(lines)
+        lines.append("✓ This PC can reach the camera")
+        works = []
+        for stream in ("sub", "main"):
+            for mode in self.LAN_MODES:
+                ok, why = self.lan_try(serial, creds, mode, stream)
+                lines.append(f"{'✓' if ok else '✗'} {stream} stream, {mode}: {why}")
+                if ok:
+                    works.append((stream, mode))
+                    self.cfg.set_cam(serial, {f"lan_mode_{stream}": mode})
+                    break
+        lines.append("")
+        lines.append("LAN view works — HomeCam will use it." if works else
+                     "LAN view didn't work for this camera; HomeCam will keep using the cloud.")
+        return "\n".join(lines)
+
+    def lan_forget(self) -> None:
+        """Delete the session's LAN keys (on quit)."""
+        try:
+            for f in self._lan_dir().glob("*"):
+                f.unlink(missing_ok=True)
+        except OSError:
+            pass
+        self._lan_creds = {}
+
     def cli_env(self, serial: str = "") -> dict:
         """Environment for CLI runs: hands over the saved camera code so the
         library doesn't ask EZVIZ for it (which emails you a security code)."""

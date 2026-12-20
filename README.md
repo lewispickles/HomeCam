@@ -24,7 +24,7 @@ HomeCam shows your EZVIZ cameras in a clean, modern window that works properly w
 
 | | Feature | What you get |
 |---|---|---|
-| 📺 | **Live view** | A camera grid that resizes cleanly, using each camera's light sub-stream. It streams straight from the camera over your Wi-Fi (RTSP) when it can, and through the EZVIZ cloud when it can't. Low-latency mode cuts the usual delay. |
+| 📺 | **Live view** | A camera grid that resizes cleanly. At home it connects straight to the cameras over Wi-Fi, the same way the EZVIZ app's LAN option does, with no setup. Away from home it uses the EZVIZ cloud. Low-latency mode cuts the usual delay. |
 | 🪟 | **Own windows & picture-in-picture** | Pop any camera into its own full-quality window that works with Snap Layouts, Win+Arrow and FancyZones. It can stretch to fill widescreen monitors, or go full screen. Or use the always-on-top PiP: drag it to any monitor, resize it from any edge, and switch cameras from its drop-down. Cameras you switch away from keep running, so switching back is instant. |
 | 🔔 | **Events** | A timeline of detections with snapshots. Filter by day, camera and type (person, vehicle, motion, sound, doorbell). Click an event to jump straight to its recording. |
 | ☁️ | **CloudPlay** | Browse, stream and save your cloud recordings, with a progress bar, seeking and 0.5×–8× playback. It decrypts encrypted cameras' clips, including H.265 battery cameras. Clips are only kept if you press **Save**. |
@@ -40,7 +40,7 @@ Tested with these models. Other EZVIZ Wi-Fi cameras should work too.
 
 | Camera | Live view | Notes |
 |---|---|---|
-| C3N, C3W | 🏠 Local (RTSP) or ☁️ cloud | Turn on RTSP for the fastest local view: see [below](#faster-local-live-view) |
+| C3N, C3W | 🏠 LAN or ☁️ cloud | LAN like the EZVIZ app, no setup: see [below](#lan-view-at-home) |
 | C6N | 🏠 Local or ☁️ cloud | Switches to the cloud by itself when you're away from home |
 | BC1C (battery) | ☁️ Cloud | Wakes on demand; encrypted H.265 clips are decrypted and converted to H.264 for playback |
 
@@ -51,13 +51,16 @@ Tested with these models. Other EZVIZ Wi-Fi cameras should work too.
 3. **Add camera codes.** In **Settings → Cameras**, type each camera's **verification code**: the 6 capital letters on its sticker, usually under the QR code. HomeCam needs it to decrypt snapshots and clips and to use fast local view.
 4. Optional: **older recordings.** To browse CloudPlay beyond the newest 20 clips, create a free key at the [EZVIZ Open Platform](https://open.ezvizlife.com/) and add the AppKey and AppSecret in **Settings → Account**.
 
-### Faster local live view
+### LAN view at home
 
-By default, live view goes through EZVIZ's cloud. To stream directly over your home Wi-Fi, turn on RTSP once for each camera in the **EZVIZ phone app**:
+On your home Wi-Fi, HomeCam connects straight to each camera, just like choosing **LAN** in the EZVIZ app:
+1. it asks EZVIZ for the camera's LAN address and a short-lived local key;
+2. it streams directly from the camera, using the camera's own protocol (ports 9010/9020);
+3. it decrypts the video locally with your saved camera code.
 
-> **Profile → Settings → LAN Live View → Start Scanning → tap the camera → ⚙ → Local Server Settings → Enable RTSP**
+There's nothing to switch on. To check a camera, use **Settings → Cameras → Test LAN connection**.
 
-With **Live view via: Automatic**, HomeCam uses the local stream whenever the camera is reachable, and the cloud otherwise.
+If you've also switched on RTSP for a camera in the EZVIZ app, HomeCam uses that first. Away from home, everything goes through the cloud.
 
 ## Privacy & security
 
@@ -72,7 +75,7 @@ With **Live view via: Automatic**, HomeCam uses the local stream whenever the ca
 | Problem | Try this |
 |---|---|
 | A camera won't start | Turn off **Settings → App → Low-latency live view**, or pick another decode option from the camera's ⋯ menu |
-| Live view says "cloud" at home | Turn on RTSP for that camera (see [Faster local live view](#faster-local-live-view)) |
+| Live view says "cloud" at home | Use **Settings → Cameras → Test LAN connection** and check the PC is on the same Wi-Fi as the camera |
 | "No CloudPlay clip found" for an old event | Add an EZVIZ developer key to reach recordings beyond the newest 20 |
 | Anything else | Logs are in `%LOCALAPPDATA%\HomeCam\logs`. They contain camera serials and IP addresses, so check them before sharing publicly. |
 
@@ -141,6 +144,7 @@ Library versions for release builds are pinned in `packaging/constraints.txt`. H
 - ✅ Older recordings through the EZVIZ developer API
 - ✅ Decryption of encrypted cloud clips (H.265 battery cameras)
 - ✅ Windows installer and automatic updates
+- ✅ LAN view like the EZVIZ app, no RTSP setup
 - ⬜ Developer API usage counter and daily safety cap
 - ⬜ Automatic clean-up of old saved clips
 - ⬜ Lower-quality option for developer API playback

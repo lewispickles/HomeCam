@@ -5,13 +5,13 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QTime, Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QFrame, QGroupBox, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QGroupBox, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget,
                                QTimeEdit, QVBoxLayout, QWidget)
 
 from .backend import NeedsSmsCode
-from .config import EVENT_LABELS, EVENT_TYPES, camera_defaults
+from .config import EVENT_LABELS, EVENT_TYPES, camera_defaults, log
 from .live import Context
 from .workers import run_async
 
@@ -242,7 +242,9 @@ class SettingsView(QWidget):
         code_row.addWidget(self.btn_getkey)
         self.f_source = QComboBox()
         for label, key in (("Automatic (LAN when home, cloud when away)", "auto"),
-                           ("Always local network (RTSP)", "rtsp"), ("Always EZVIZ cloud", "cloud")):
+                           ("LAN like the EZVIZ app (no setup needed)", "lan"),
+                           ("Local network via RTSP (needs RTSP switched on)", "rtsp"),
+                           ("Always EZVIZ cloud", "cloud")):
             self.f_source.addItem(label, key)
         self.f_battery = QComboBox()
         for label, key in (("Detect automatically", "auto"), ("Yes — wake only on click", "yes"), ("No", "no")):
@@ -267,10 +269,13 @@ class SettingsView(QWidget):
         save = QPushButton("Save camera settings")
         save.setObjectName("primary")
         save.clicked.connect(self._save_cam)
-        rtsp_help = QLabel("Local view needs RTSP switched on for the camera: in the EZVIZ phone app go to "
-                           "Profile → Settings → LAN Live View → Start Scanning → pick the camera → ⚙ → "
-                           "Local Server Settings → enable RTSP. The battery camera (BC1C) has no RTSP, so it "
-                           "always uses the cloud.")
+        rtsp_help = QLabel("At home, HomeCam connects straight to the camera over your Wi-Fi, the same way the "
+                           "EZVIZ app's LAN option does — nothing to set up. Away from home it uses the cloud. "
+                           "(If you've switched RTSP on for a camera, HomeCam uses that first.) Battery "
+                           "cameras always use the cloud.")
+        self.btn_lantest = QPushButton("Test LAN connection")
+        self.btn_lantest.setToolTip("Check whether this camera works over your home network like in the EZVIZ app")
+        self.btn_lantest.clicked.connect(self._test_lan)
         rtsp_help.setWordWrap(True)
         rtsp_help.setObjectName("muted")
 
@@ -278,7 +283,10 @@ class SettingsView(QWidget):
         form.addRow("Name", self.f_nick)
         form.addRow("Verification code", code_row)
         form.addRow("", code_help)
-        form.addRow("Live view via", self.f_source)
+        src_row = QHBoxLayout()
+        src_row.addWidget(self.f_source, 1)
+        src_row.addWidget(self.btn_lantest)
+        form.addRow("Live view via", src_row)
         form.addRow("Battery camera", self.f_battery)
         form.addRow("In the grid use", self.f_stream)
         form.addRow("", self.f_hidden)
@@ -370,6 +378,41 @@ class SettingsView(QWidget):
                 self.cameras_changed.emit()
 
         unlock_camera(self.ctx, self, s, done)
+
+    def _test_lan(self) -> None:
+        from .workers import run_async
+        item = self.cam_list.currentItem()
+        serial = item.data(Qt.UserRole) if item else None
+        if not serial:
+            return
+        cam = self.ctx.backend.cameras.get(serial)
+        if cam is None:
+            return
+        name = self.ctx.display_name(serial)
+        self.btn_lantest.setEnabled(False)
+        self.btn_lantest.setText("Testing… (up to a minute)")
+        flag = cam.raw.get("encrypted")
+        # the camera allows only a few viewers at once: pause it while testing
+        self.ctx.proxies.force_release(serial)
+
+        def done(report):
+            self.btn_lantest.setEnabled(True)
+            self.btn_lantest.setText("Test LAN connection")
+            log(f"{serial}: LAN test\n{report}")
+            box = QMessageBox(self)
+            box.setWindowTitle(f"LAN test — {name}")
+            box.setText(report)
+            copy = box.addButton("Copy report", QMessageBox.ActionRole)
+            box.addButton(QMessageBox.Ok)
+            box.exec()
+            if box.clickedButton() is copy:
+                QApplication.clipboard().setText(f"HomeCam LAN test — {name}\n{report}")
+
+        def failed(err):
+            done(f"The test couldn't run: {err}")
+
+        run_async(lambda: self.ctx.backend.lan_test(serial, flag if isinstance(flag, bool) else None),
+                  done, failed)
 
     def _save_cam(self) -> None:
         item = self.cam_list.currentItem()
@@ -544,6 +587,8 @@ class SettingsView(QWidget):
         save.setObjectName("primary")
         save.clicked.connect(self._save_app)
         from . import __version__
+        self.a_lan = QCheckBox("At home, connect to cameras over Wi-Fi like the EZVIZ app (LAN view)")
+        self.a_lan.setChecked(bool(c.get("ezviz_lan", True)))
         self.a_upd = QCheckBox("Check for updates automatically (at start and every few hours)")
         self.a_upd.setChecked(bool(c.get("update_auto", True)))
         upd_btn = QPushButton("Check for updates")
@@ -561,6 +606,7 @@ class SettingsView(QWidget):
         self._mem_timer.start()
         self._update_mem()
         f = QFormLayout(w)
+        f.addRow(self.a_lan)
         f.addRow("Version", ver_row)
         f.addRow(self.a_upd)
         f.addRow("Memory in use", self.mem_lbl)
@@ -598,6 +644,7 @@ class SettingsView(QWidget):
             "live_autostart": self.a_auto.isChecked(),
             "low_latency": self.a_lat.isChecked(),
             "update_auto": self.a_upd.isChecked(),
+            "ezviz_lan": self.a_lan.isChecked(),
         })
         c.save()
         _set_autostart(self.a_boot.isChecked())

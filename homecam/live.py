@@ -132,16 +132,50 @@ class Context:
             return False
         return cam.is_battery
 
+    def _try_lan(self, cam: Camera, stream: str, code: str) -> str:
+        """EZVIZ-app-style LAN view (no RTSP needed). Returns the relay URL, or ''
+        to fall back to the cloud. Gives up for this session after repeated failures."""
+        if not self.cfg.get("ezviz_lan", True):
+            return ""
+        serial = cam.serial
+        bad = self.__dict__.setdefault("_lan_bad", {})
+        refresh = False
+        if self.proxies.lan_failed(serial):  # the last LAN stream sent nothing
+            bad[serial] = bad.get(serial, 0) + 1
+            refresh = True  # the local access key may have expired
+        if bad.get(serial, 0) >= 2:
+            return ""
+        try:
+            creds, data = self.backend.lan_credentials(serial, refresh=refresh)
+            if not self.backend.lan_reachable(serial, data):
+                log(f"{serial}: LAN address {(data.get('endpoint') or {}).get('host')} not reachable "
+                    "(away from home?) — using the cloud")
+                return ""
+            flag = cam.raw.get("encrypted")
+            lan_mode = self.backend.lan_find_mode(serial, stream, flag if isinstance(flag, bool) else None)
+            cmd = self.backend.lan_command(serial, creds, lan_mode, stream)
+            url = self.proxies.acquire_lan(serial, cmd, self.backend.lan_env(serial))
+            log(f"{serial} ({cam.name}): LAN view ({lan_mode}, {stream} stream)")
+            return url
+        except Exception as e:  # noqa: BLE001
+            bad[serial] = bad.get(serial, 0) + 1
+            log(f"{serial}: LAN view unavailable ({e}) — using the cloud")
+            return ""
+
     def resolve_url(self, cam: Camera, stream: str) -> tuple[str, str]:
-        """Blocking. Returns (kind, url) where kind is 'rtsp' or 'cloud'."""
+        """Blocking. Returns (kind, url) where kind is 'rtsp', 'lan' or 'cloud'."""
         c = self.cfg.cam(cam.serial)
         code = self.cfg.code(cam.serial)
         ip = c.get("rtsp_ip") or cam.local_ip
         port = cam.rtsp_port or 554
         mode = c.get("source", "auto")
         battery = self.is_battery(cam)
-        reachable = port_open(ip, port) if (ip and not battery) else False
+        reachable = port_open(ip, port) if (ip and not battery and mode in ("auto", "rtsp")) else False
         want_rtsp = mode == "rtsp" or (mode == "auto" and not battery and bool(code) and reachable)
+        if not want_rtsp and (mode == "lan" or (mode == "auto" and not battery)):
+            lan = self._try_lan(cam, stream, code)
+            if lan:
+                return "lan", lan
         if mode == "auto" and not want_rtsp:
             reasons = []
             if battery:
@@ -152,13 +186,15 @@ class Context:
                 reasons.append("EZVIZ reports no LAN IP")
             elif not battery and not reachable:
                 reasons.append(f"RTSP port {port} on {ip} not reachable (RTSP off in the EZVIZ app, or camera on another network)")
-            log(f"{cam.serial} ({cam.name}): using cloud because " + "; ".join(reasons or ["unknown"]))
+            log(f"{cam.serial} ({cam.name}): no RTSP because " + "; ".join(reasons or ["unknown"]))
         if want_rtsp:
             if not code:
                 raise RuntimeError("Add this camera's verification code in Settings to use local view.")
             url = c["rtsp_template"].format(user=c.get("rtsp_user") or "admin", code=code, ip=ip,
                                             port=port, stream=stream, channel=c.get("channel", 1))
             return "rtsp", url
+        if mode == "lan":
+            log(f"{cam.serial}: LAN didn't connect, using the cloud instead")
         channel = int(c.get("channel", 1))
         decode = c.get("cloud_decode", "auto")
         if decode == "auto":
@@ -322,7 +358,7 @@ class CameraTile(QFrame):
         else:
             self.bat_pill.hide()
         if self.kind:
-            lan = self.kind == "rtsp"
+            lan = self.kind in ("rtsp", "lan")
             self.src_pill.setText("LAN" if lan else "Cloud")
             self.src_pill.setStyleSheet(theme.pill("", "#1d3b2f" if lan else theme.ACCENT_SOFT,
                                                    theme.OK if lan else "#a9c1ff"))
@@ -374,7 +410,7 @@ class CameraTile(QFrame):
     def _got_url(self, gen: int, res) -> None:
         kind, url = res
         if gen != self._gen or not self._wanted:
-            if kind == "cloud":
+            if kind in ("cloud", "lan"):
                 self.ctx.proxies.release(self.cam.serial)
             return
         self.kind = kind
@@ -448,7 +484,7 @@ class CameraTile(QFrame):
         self._gen += 1
         self.retry_timer.stop()
         self.battery_timer.stop()
-        was_cloud = self.kind == "cloud" and (self._playing or self._wanted)
+        was_cloud = self.kind in ("cloud", "lan") and (self._playing or self._wanted)
         self._wanted = False
         self._playing = False
         self._drop_player()

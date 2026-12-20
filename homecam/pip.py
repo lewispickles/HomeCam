@@ -69,7 +69,7 @@ class PipStream(QObject):
     def _got(self, gen: int, res) -> None:
         kind, url = res
         if gen != self._gen or not self.wanted:
-            if kind == "cloud":
+            if kind in ("cloud", "lan"):
                 self.ctx.proxies.release(self.serial)
             return
         self.kind = kind
@@ -102,7 +102,7 @@ class PipStream(QObject):
         self._gen += 1
         self.retry.stop()
         self.battery_timer.stop()
-        was_cloud = self.kind == "cloud" and self.wanted
+        was_cloud = self.kind in ("cloud", "lan") and self.wanted
         self.wanted = False
         self.player.stop()
         self.player.setSource(QUrl())
@@ -277,7 +277,7 @@ class PipWindow(QWidget):
         name = self.ctx.display_name(self.current)
         s = self.stream
         if s is not None and s.kind:
-            name += " · " + ("LAN" if s.kind == "rtsp" else "Cloud")
+            name += " · " + ("LAN" if s.kind in ("rtsp", "lan") else "Cloud")
         return name
 
     # ---- drawing ------------------------------------------------------------------
