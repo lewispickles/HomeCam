@@ -59,7 +59,9 @@ class ImageCache:
             (cache_dir() / f"{h}.jpg").write_bytes(data)
         except Exception:
             pass
-        for cb in self.pending.pop(key, []):
+        # Ring: keep listening, a better picture (from live video) can follow the first
+        cbs = self.pending.get(key, []) if key.startswith("ring-") else self.pending.pop(key, [])
+        for cb in list(cbs):
             try:
                 cb(data)
             except RuntimeError:
@@ -67,6 +69,13 @@ class ImageCache:
 
     def get(self, ev: Event, callback) -> None:
         """callback(bytes | None) on the GUI thread."""
+        import time as _t
+        if ev.serial.startswith("ring-") and _t.time() * 1000 - ev.time_ms < 600_000:
+            # a recent doorbell event: its picture can still be upgraded (snapshot ->
+            # live video frame), so keep this caller updated
+            lst = self.pending.setdefault(ev.key, [])
+            if callback not in lst:
+                lst.append(callback)
         if ev.key in self.mem:
             self.mem.move_to_end(ev.key)
             callback(self.mem[ev.key])
@@ -82,8 +91,6 @@ class ImageCache:
                 callback(data)
                 return
             import time as _t
-            if _t.time() * 1000 - ev.time_ms < 600_000:
-                self.pending.setdefault(ev.key, []).append(callback)
             callback(None)
             return
         if p.exists():

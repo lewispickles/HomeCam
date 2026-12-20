@@ -26,10 +26,15 @@ from .config import data_dir, log
 PREFIX = "ring-"          # Ring devices appear in HomeCam as serial "ring-<device id>"
 POLL_S = 60               # history refresh (recordings ready, anything missed)
 POLL_S_NO_PUSH = 3    # quick history check (last few events) when push isn't working
+TWIN_MS = 20_000      # a live alert and Ring's history copy of the same press are this close
 RECENT = 5            # how many events the quick history check asks for
-GRAB_S = 20           # how long to wait for a picture from live video
+GRAB_S = 30           # how long to wait for a picture from live video
 DINGS_S = 3               # "is anyone at the door right now?" quick check
 DINGS_S_WITH_PUSH = 10    # ...less often when Ring's push notifications are arriving
+
+
+def _same_kind(a: str, b: str) -> bool:
+    return a == b or {a, b} <= {"motion", "person"}
 
 
 def is_ring(serial: str) -> bool:
@@ -315,13 +320,16 @@ class RingService(QObject):
                     log(f"Ring: history check failed {failures}x; slowing down for a bit")
 
     def _live_twin(self, ev: Event) -> Event | None:
-        """The same press already caught live (push / quick check), if any."""
+        """The same press already caught live (push / quick check), if any: the
+        closest one within a few seconds, and each live alert is matched only once."""
+        best = None
         for other in self.events.values():
             if (other.serial == ev.serial and "created_at" not in other.raw
-                    and (other.category == ev.category or {other.category, ev.category} <= {"motion", "person"})
-                    and abs(other.time_ms - ev.time_ms) < 90_000):
-                return other
-        return None
+                    and _same_kind(other.category, ev.category)
+                    and abs(other.time_ms - ev.time_ms) < TWIN_MS
+                    and (best is None or abs(other.time_ms - ev.time_ms) < abs(best.time_ms - ev.time_ms))):
+                best = other
+        return best
 
     async def _poll_once(self, notify: bool, limit: int = 50) -> bool:
         fresh: list[Event] = []
@@ -489,9 +497,11 @@ class RingService(QObject):
             self._seen.add(ev.key)
             for other in list(self.events.values()):
                 # already caught from Ring's history under its own id: same press
+                # (only if that history event isn't already matched to another alert)
                 if (other.serial == serial and "created_at" in other.raw
-                        and (other.category == cat or {other.category, cat} <= {"motion", "person"})
-                        and abs(other.time_ms - ev.time_ms) < 90_000):
+                        and other.key not in self._alias.values()
+                        and _same_kind(other.category, cat)
+                        and abs(other.time_ms - ev.time_ms) < TWIN_MS):
                     self._alias[ev.key] = other.key
                     return
             self.events[ev.key] = ev
@@ -526,15 +536,25 @@ class RingService(QObject):
             self._ui(self.image_ready, k)
 
     async def _picture(self, ev: Event) -> None:
-        """The picture for an alert. A frame from live video shows who's at the door
-        now; Ring's snapshot can be an older one, so it's only the fallback."""
+        """The picture for an alert. Ring's snapshot usually arrives first and is shown
+        straight away; a frame from live video (who's at the door right now) replaces
+        it when it comes in."""
         if self._key(ev.key) in self.images or ev.key in self.images:
             return
+        live_done = asyncio.Event()
+
+        async def snap():
+            data = await self._snapshot_bytes(ev)
+            if data and not live_done.is_set():
+                self._set_image(ev, data, "Ring snapshot")
+
+        task = asyncio.ensure_future(snap())
         data = await self._grab_frame(ev.serial)
         if data:
+            live_done.set()
             self._set_image(ev, data, "live video")
-            return
-        await self._snapshot(ev)
+        else:
+            await task
 
     async def _grab_frame(self, serial: str) -> bytes | None:
         """One picture from live video: from a live view that's already open, or a
@@ -567,6 +587,16 @@ class RingService(QObject):
         finally:
             if player is not None:
                 player.stop()
+
+    async def _snapshot_bytes(self, ev: Event) -> bytes | None:
+        dev = self._device(ev.serial)
+        if dev is None:
+            return None
+        try:
+            return await dev.async_get_snapshot(retries=4, delay=1)
+        except Exception as e:  # noqa: BLE001
+            log(f"Ring: snapshot failed: {e}")
+            return None
 
     async def _snapshot(self, ev: Event) -> None:
         dev = self._device(ev.serial)

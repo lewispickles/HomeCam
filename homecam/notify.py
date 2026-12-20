@@ -93,10 +93,11 @@ class Popup(QFrame):
             self.img.setPixmap(rounded(pm, self.img.size(), 8))
             if self.ev.serial.startswith("ring-") and self.timer.isActive():
                 # the doorbell picture comes a few seconds after the alert: give it
-                # the full time on screen once it's in
+                # the full time on screen once it's in (and again if a better one follows)
                 self.timer.start(self.seconds * 1000)
         elif self.ev.serial.startswith("ring-"):
             self.img.setText("Getting the picture…")
+            self.timer.start(max(self.seconds, 45) * 1000)  # stay up until it's in
         else:
             self.img.setText("no picture")
 
