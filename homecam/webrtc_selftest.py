@@ -59,7 +59,9 @@ async def _call(codec: str | None) -> tuple[bool, str]:
         await asyncio.wait_for(done.wait(), 30)
         ok, why = True, f"{len(got)} frames decoded, {got[0][0]}x{got[0][1]}"
     except asyncio.TimeoutError:
-        ok, why = False, f"only {len(got)} frames in 30 s"
+        ok, why = False, (f"only {len(got)} frames in 30 s (sender {sender.connectionState}/"
+                          f"{sender.iceConnectionState}, receiver {receiver.connectionState}/"
+                          f"{receiver.iceConnectionState}, frames made {t.sender.track.n if t.sender.track else '?'})")
     finally:
         await sender.close()
         await receiver.close()
@@ -67,6 +69,10 @@ async def _call(codec: str | None) -> tuple[bool, str]:
 
 
 def main() -> int:
+    import logging
+    import os
+    logging.basicConfig(level=logging.DEBUG if os.environ.get("HOMECAM_WEBRTC_DEBUG") else logging.WARNING,
+                        format="%(name)s %(levelname)s: %(message)s")
     try:
         import aiortc
         import av
