@@ -24,7 +24,9 @@ from .backend import Event
 from .config import data_dir, log
 
 PREFIX = "ring-"          # Ring devices appear in HomeCam as serial "ring-<device id>"
-POLL_S = 60               # backup check for events the push listener missed
+POLL_S = 60               # history refresh (recordings ready, anything missed)
+DINGS_S = 3               # "is anyone at the door right now?" quick check
+DINGS_S_WITH_PUSH = 10    # ...less often when Ring's push notifications are arriving
 
 
 def is_ring(serial: str) -> bool:
@@ -51,6 +53,23 @@ def _category(kind: str, entry: dict | None = None) -> str | None:
     return None  # live views ("on_demand") and others aren't events
 
 
+class _ToGui(QObject):
+    """Runs callables on the GUI thread. The Ring library works on its own thread;
+    sounds, pop-ups and pictures must be created on the GUI thread or they fail
+    silently, so every signal goes through here."""
+    call = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.call.connect(self._run)
+
+    def _run(self, fn) -> None:
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            log(f"Ring: UI update failed: {e}")
+
+
 class RingService(QObject):
     state = Signal(str, str)        # kind (signed_in/signed_out/needs_code/error/busy), message
     devices_changed = Signal()
@@ -74,8 +93,17 @@ class RingService(QObject):
         self.images: dict[str, bytes] = {}       # event key -> JPEG
         self.signed_in = False
         self._poll_task = None
+        self._dings_task = None
+        self.push_ok = False          # Ring's push notifications are arriving
+        self.last_check = 0.0         # last successful "anyone at the door?" check
+        self._seen: set[str] = set()  # presses already alerted (stays while Ring lists them as active)
+        self._gui = _ToGui()          # created on the GUI thread
 
     # ---- plumbing ------------------------------------------------------------------
+    def _ui(self, signal, *args) -> None:
+        """Emit a signal on the GUI thread (safe from the Ring thread)."""
+        self._gui.call.emit(lambda: signal.emit(*args))
+
     def _submit(self, coro) -> None:
         fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
 
@@ -135,6 +163,13 @@ class RingService(QObject):
         except Exception:
             pass
 
+    def alert_status(self) -> str:
+        if not self.signed_in:
+            return "—"
+        how = "Ring push notifications" if self.push_ok else f"quick check every {DINGS_S} s"
+        ago = f", last checked {int(time.time() - self.last_check)} s ago" if self.last_check else ""
+        return f"Instant alerts via {how}{ago}"
+
     def device_name(self, serial: str) -> str:
         return (self.devices.get(serial) or {}).get("name") or "Ring doorbell"
 
@@ -160,15 +195,15 @@ class RingService(QObject):
             await auth.async_fetch_token(email, password, code or None)
         except Requires2FAError:
             await auth.async_close()
-            self.state.emit("needs_code", "Ring sent you a verification code by text or email")
+            self._ui(self.state, "needs_code", "Ring sent you a verification code by text or email")
             return
         except AuthenticationError as e:
             await auth.async_close()
-            self.state.emit("error", f"Ring didn't accept that: {e}")
+            self._ui(self.state, "error", f"Ring didn't accept that: {e}")
             return
         except Exception as e:  # noqa: BLE001
             await auth.async_close()
-            self.state.emit("error", f"Couldn't reach Ring: {e}")
+            self._ui(self.state, "error", f"Couldn't reach Ring: {e}")
             return
         await self._open(auth)
 
@@ -176,7 +211,7 @@ class RingService(QObject):
         try:
             token = json.loads(_token_path().read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            self.state.emit("signed_out", "Not signed in")
+            self._ui(self.state, "signed_out", "Not signed in")
             return
         await self._open(self._make_auth(token))
 
@@ -188,11 +223,11 @@ class RingService(QObject):
         except AuthenticationError:
             await auth.async_close()
             _token_path().unlink(missing_ok=True)
-            self.state.emit("signed_out", "Your Ring sign-in has expired — please sign in again")
+            self._ui(self.state, "signed_out", "Your Ring sign-in has expired — please sign in again")
             return
         except Exception as e:  # noqa: BLE001
             await auth.async_close()
-            self.state.emit("error", f"Couldn't connect to Ring: {e}")
+            self._ui(self.state, "error", f"Couldn't connect to Ring: {e}")
             return
         await self._shutdown()
         self.auth, self.ring = auth, ring
@@ -203,16 +238,18 @@ class RingService(QObject):
         self.signed_in = True
         log(f"Ring: signed in, {len(self.devices)} device(s): "
             + ", ".join(f"{v['name']} ({v['model']})" for v in self.devices.values()))
-        self.devices_changed.emit()
-        self.state.emit("signed_in", f"Connected — {len(self.devices)} Ring device(s)")
+        self._ui(self.devices_changed)
+        self._ui(self.state, "signed_in", f"Connected — {len(self.devices)} Ring device(s)")
         await self._poll_once(notify=False)   # history so far: shown, not alerted
         await self._start_listener()
         self._poll_task = asyncio.ensure_future(self._poll_loop())
+        self._dings_task = asyncio.ensure_future(self._dings_loop())
 
     async def _shutdown(self) -> None:
-        if self._poll_task is not None:
-            self._poll_task.cancel()
-            self._poll_task = None
+        for task in (self._poll_task, self._dings_task):
+            if task is not None:
+                task.cancel()
+        self._poll_task = self._dings_task = None
         if self.listener is not None:
             try:
                 await self.listener.stop()
@@ -244,8 +281,18 @@ class RingService(QObject):
             except Exception as e:  # noqa: BLE001
                 log(f"Ring: history check failed: {e}")
 
+    def _live_twin(self, ev: Event) -> Event | None:
+        """The same press already caught live (push / quick check), if any."""
+        for other in self.events.values():
+            if (other.serial == ev.serial and "created_at" not in other.raw
+                    and (other.category == ev.category or {other.category, ev.category} <= {"motion", "person"})
+                    and abs(other.time_ms - ev.time_ms) < 90_000):
+                return other
+        return None
+
     async def _poll_once(self, notify: bool) -> None:
         fresh: list[Event] = []
+        changed = False
         for serial in list(self.devices):
             dev = self._device(serial)
             if dev is None:
@@ -261,17 +308,30 @@ class RingService(QObject):
                     continue
                 old = self.events.get(ev.key)
                 if old is None:
+                    twin = self._live_twin(ev)
+                    if twin is not None:
+                        # already alerted via push/quick check under another id: keep the
+                        # history one (its id is what recordings use), carry the snapshot over
+                        self.events.pop(twin.key, None)
+                        if twin.key in self.images:
+                            self.images[ev.key] = self.images.pop(twin.key)
+                        self.events[ev.key] = ev
+                        changed = True
+                        continue
                     self.events[ev.key] = ev
                     fresh.append(ev)
                 else:
                     old.raw.update(entry)  # e.g. the recording became ready
-        if fresh:
-            self.events_changed.emit()
-            if notify:
-                self.new_events.emit(fresh)
+        if fresh or changed:
+            self._ui(self.events_changed)
+            if notify and fresh:
+                self._ui(self.new_events, fresh)
                 for ev in fresh:
-                    if ev.category == "doorbell" and time.time() * 1000 - ev.time_ms < 120_000:
-                        self.doorbell_pressed.emit(ev.serial)
+                    if time.time() * 1000 - ev.time_ms < 180_000:
+                        log(f"Ring: {ev.category} found in history ({(time.time() * 1000 - ev.time_ms) / 1000:.0f}s late)")
+                        if ev.category == "doorbell":
+                            self._ui(self.doorbell_pressed, ev.serial)
+                        asyncio.ensure_future(self._snapshot(ev))
 
     def _event_from_history(self, serial: str, entry: dict) -> Event | None:
         cat = _category(entry.get("kind"), entry)
@@ -283,6 +343,36 @@ class RingService(QObject):
         return Event(msg_id=str(entry.get("id")), serial=serial, channel=1,
                      time_ms=int(when.timestamp() * 1000), category=cat, title=title,
                      detail=detail, pic="", raw=dict(entry))
+
+    # events: quick check for presses happening right now -------------------------------
+    async def _dings_loop(self) -> None:
+        """Ring's list of active dings and motion (what the Ring app shows as "ringing
+        now"). Checked every few seconds so a press comes through within seconds even
+        if Ring's push notifications aren't reaching this PC."""
+        failures = 0
+        while True:
+            await asyncio.sleep(DINGS_S_WITH_PUSH if self.push_ok else DINGS_S)
+            if self.ring is None:
+                continue
+            try:
+                await self.ring.async_update_dings()
+                failures = 0
+                self.last_check = time.time()
+            except Exception as e:  # noqa: BLE001
+                failures += 1
+                if failures in (1, 10) or failures % 100 == 0:
+                    log(f"Ring: quick check failed ({failures}x): {e}")
+                await asyncio.sleep(min(60, 3 * failures))  # back off if Ring is unhappy
+                continue
+            now = time.time()
+            for d in list(getattr(self.ring, "dings_data", None) or []):
+                try:
+                    if now >= float(d.get("now", 0)) + float(d.get("expires_in", 0)):
+                        continue
+                    self._on_ding(d.get("id"), d.get("doorbot_id"), d.get("kind"),
+                                  float(d.get("now") or now), d.get("doorbot_description") or "", "quick check")
+                except Exception as e:  # noqa: BLE001
+                    log(f"Ring: couldn't read an active ding: {e}")
 
     # events: instant push notifications -----------------------------------------------
     async def _start_listener(self) -> None:
@@ -309,32 +399,43 @@ class RingService(QObject):
             self.listener.add_notification_callback(self._on_push)
             log("Ring: listening for doorbell presses and motion")
         except Exception as e:  # noqa: BLE001
+            import traceback
             self.listener = None
-            log(f"Ring: push listener didn't start ({e}); checking every {POLL_S}s instead")
+            log(f"Ring: push notifications didn't start ({type(e).__name__}: {e}); using the quick check "
+                f"every {DINGS_S}s instead\n" + "".join(traceback.format_exc().splitlines(True)[-6:]))
 
     def _on_push(self, rev) -> None:
         """Called by the listener (on the Ring thread) for each push event."""
+        if not self.push_ok:
+            self.push_ok = True
+            log("Ring: push notifications are arriving")
+        if getattr(rev, "is_update", False):
+            return
+        self._on_ding(rev.id, rev.doorbot_id, rev.kind, float(rev.now or time.time()),
+                      getattr(rev, "device_name", ""), "push")
+
+    def _on_ding(self, ding_id, doorbot_id, kind, when: float, device: str, via: str) -> None:
+        """A press or motion, from push or the quick check (each counted once)."""
         try:
-            if getattr(rev, "is_update", False):
+            serial = f"{PREFIX}{doorbot_id}"
+            cat = _category(kind)
+            if cat is None or ding_id is None:
                 return
-            serial = f"{PREFIX}{rev.doorbot_id}"
-            cat = _category(rev.kind)
-            if cat is None:
-                return
-            ev = Event(msg_id=str(rev.id), serial=serial, channel=1, time_ms=int(rev.now * 1000),
+            ev = Event(msg_id=str(ding_id), serial=serial, channel=1, time_ms=int(when * 1000),
                        category=cat, title="Doorbell pressed" if cat == "doorbell" else "Motion",
-                       detail="", pic="", raw={"id": rev.id, "kind": rev.kind})
-            if ev.key in self.events:
+                       detail="", pic="", raw={"id": ding_id, "kind": kind})
+            if ev.key in self.events or ev.key in self._seen:
                 return
+            self._seen.add(ev.key)
             self.events[ev.key] = ev
-            log(f"Ring: {rev.kind} at {rev.device_name}")
+            log(f"Ring: {kind} at {device or serial} (via {via}, {time.time() - when:.1f}s after it happened)")
             if cat == "doorbell":
-                self.doorbell_pressed.emit(serial)
-            self.new_events.emit([ev])
-            self.events_changed.emit()
+                self._ui(self.doorbell_pressed, serial)
+            self._ui(self.new_events, [ev])
+            self._ui(self.events_changed)
             asyncio.ensure_future(self._snapshot(ev))
         except Exception as e:  # noqa: BLE001
-            log(f"Ring: couldn't handle a push event: {e}")
+            log(f"Ring: couldn't handle a ding: {e}")
 
     async def _snapshot(self, ev: Event) -> None:
         dev = self._device(ev.serial)
@@ -347,13 +448,13 @@ class RingService(QObject):
             return
         if data:
             self.images[ev.key] = data
-            self.image_ready.emit(ev.key)
+            self._ui(self.image_ready, ev.key)
 
     # recordings ------------------------------------------------------------------------
     async def _recording(self, ev: Event, out_dir: Path) -> None:
         dev = self._device(ev.serial)
         if dev is None:
-            self.recording_failed.emit(ev, "Ring isn't connected")
+            self._ui(self.recording_failed, ev, "Ring isn't connected")
             return
         try:
             data = await dev.async_recording_download(int(ev.msg_id), timeout=120)
@@ -361,18 +462,18 @@ class RingService(QObject):
             msg = str(e)
             if "404" in msg or "status code is 4" in msg:
                 msg = "Ring hasn't finished saving this recording yet — try again in a minute"
-            self.recording_failed.emit(ev, msg)
+            self._ui(self.recording_failed, ev, msg)
             return
         if not data:
-            self.recording_failed.emit(ev, "Ring has no recording for this event (is Ring Protect active?)")
+            self._ui(self.recording_failed, ev, "Ring has no recording for this event (is Ring Protect active?)")
             return
         path = out_dir / f"ring_{ev.msg_id}.mp4"
         try:
             path.write_bytes(data)
         except OSError as e:
-            self.recording_failed.emit(ev, f"Couldn't save the recording: {e}")
+            self._ui(self.recording_failed, ev, f"Couldn't save the recording: {e}")
             return
-        self.recording_ready.emit(ev, str(path))
+        self._ui(self.recording_ready, ev, str(path))
 
 
 # ---- the ding-dong ---------------------------------------------------------------------

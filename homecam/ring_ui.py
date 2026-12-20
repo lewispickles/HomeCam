@@ -134,6 +134,12 @@ class RingSettings(QWidget):
         btns.addStretch(1)
         form.addRow("", btns)
         form.addRow("Devices", self.devices)
+        self.alerts = QLabel()
+        self.alerts.setObjectName("muted")
+        form.addRow("Alerts", self.alerts)
+        from PySide6.QtCore import QTimer
+        self._status_timer = QTimer(self, interval=2000, timeout=lambda: self.alerts.setText(self.ctx.ring.alert_status()))
+        self._status_timer.start()
         form.addRow("", self.chime_on)
         form.addRow("Chime volume", vol_row)
         lay = QVBoxLayout(self)
