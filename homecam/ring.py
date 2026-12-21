@@ -108,6 +108,8 @@ class RingService(QObject):
         self.players: set = set()     # Ring live calls running now (RingLivePlayer)
         self._alias: dict[str, str] = {}   # event key -> the key it was merged into
         self._renewed = False         # push registration already renewed this session
+        self._stopping = False        # stop()/sign_out() called: don't reconnect
+        self._failed_since = 0.0      # quick check failing continuously since (time)
         self.last_check = 0.0         # last successful "anyone at the door?" check
         self._seen: set[str] = set()  # presses already alerted (stays while Ring lists them as active)
         self._gui = _ToGui()          # created on the GUI thread
@@ -134,8 +136,15 @@ class RingService(QObject):
         return hid
 
     def _save_token(self, token: dict) -> None:
+        """Ring renews its token as it goes: keep the newest one (written safely, so a
+        crash mid-write can't leave a broken file)."""
+        if not token:
+            return
         try:
-            _token_path().write_text(json.dumps(token), encoding="utf-8")
+            p = _token_path()
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(token), encoding="utf-8")
+            tmp.replace(p)
         except OSError as e:
             log(f"Ring: couldn't save the sign-in token: {e}")
 
@@ -151,6 +160,7 @@ class RingService(QObject):
 
     def start(self) -> None:
         """Connect with the saved sign-in, if there is one."""
+        self._stopping = False
         if self.has_token and self.cfg.get("ring_enabled", True):
             self.state.emit("busy", "Connecting to Ring…")
             self._submit(self._connect_saved())
@@ -160,6 +170,7 @@ class RingService(QObject):
         self._submit(self._sign_in(email, password, code))
 
     def sign_out(self) -> None:
+        self._stopping = True
         self._submit(self._shutdown())
         for p in (_token_path(), _push_path()):
             p.unlink(missing_ok=True)
@@ -171,6 +182,7 @@ class RingService(QObject):
         self.state.emit("signed_out", "Not signed in")
 
     def stop(self) -> None:
+        self._stopping = True
         try:
             asyncio.run_coroutine_threadsafe(self._shutdown(), self.loop).result(timeout=5)
         except Exception:
@@ -210,7 +222,9 @@ class RingService(QObject):
         from ring_doorbell.exceptions import Requires2FAError
         auth = self._make_auth(None)
         try:
-            await auth.async_fetch_token(email, password, code or None)
+            token = await auth.async_fetch_token(email, password, code or None)
+            if isinstance(token, dict):
+                self._save_token(token)
         except Requires2FAError:
             await auth.async_close()
             self._ui(self.state, "needs_code", "Ring sent you a verification code by text or email")
@@ -223,6 +237,7 @@ class RingService(QObject):
             await auth.async_close()
             self._ui(self.state, "error", f"Couldn't reach Ring: {e}")
             return
+        self._stopping = False
         await self._open(auth)
 
     async def _connect_saved(self) -> None:
@@ -231,22 +246,58 @@ class RingService(QObject):
         except (OSError, ValueError):
             self._ui(self.state, "signed_out", "Not signed in")
             return
-        await self._open(self._make_auth(token))
+        await self._open(self._make_auth(token), saved=True)
 
-    async def _open(self, auth) -> None:
+    async def _open(self, auth, saved: bool = False) -> None:
+        """Connect. With the saved sign-in, a failure never signs you out on its own:
+        no internet yet (e.g. just after Windows starts) or Ring having a moment just
+        means trying again; only Ring refusing the sign-in several times over a few
+        minutes counts as it having really expired."""
         from ring_doorbell import AuthenticationError, Ring
-        ring = Ring(auth)
-        try:
-            await ring.async_update_data()
-        except AuthenticationError:
-            await auth.async_close()
-            _token_path().unlink(missing_ok=True)
-            self._ui(self.state, "signed_out", "Your Ring sign-in has expired — please sign in again")
-            return
-        except Exception as e:  # noqa: BLE001
-            await auth.async_close()
-            self._ui(self.state, "error", f"Couldn't connect to Ring: {e}")
-            return
+        refused = 0
+        attempt = 0
+        while True:
+            ring = Ring(auth)
+            try:
+                await ring.async_update_data()
+                break
+            except AuthenticationError as e:
+                await auth.async_close()
+                refused += 1
+                log(f"Ring: sign-in refused ({refused}x): {e}")
+                if not saved or refused >= 3:
+                    if saved:
+                        # keep a copy rather than deleting it, and say why
+                        try:
+                            _token_path().replace(_token_path().with_name("ring_token.expired.json"))
+                        except OSError:
+                            pass
+                    self.signed_in = False
+                    self._ui(self.state, "signed_out",
+                             "Ring ended this sign-in (for example after a password change or "
+                             "removing it under Ring app → Control Center → Authorized Client Devices) "
+                             "— please sign in again")
+                    return
+                wait = 30 * refused
+            except Exception as e:  # noqa: BLE001
+                await auth.async_close()
+                attempt += 1
+                wait = min(300, 5 * 2 ** min(attempt - 1, 6))
+                if attempt in (1, 2, 5) or attempt % 20 == 0:
+                    log(f"Ring: couldn't connect ({attempt}x): {e}")
+                if not saved:
+                    self._ui(self.state, "error", f"Couldn't connect to Ring: {e}")
+                    return
+                self._ui(self.state, "busy", f"Can't reach Ring yet (no internet?) — trying again in {wait} s")
+            await asyncio.sleep(wait)
+            if self._stopping:
+                return
+            try:
+                token = json.loads(_token_path().read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                self._ui(self.state, "signed_out", "Not signed in")
+                return
+            auth = self._make_auth(token)
         await self._shutdown()
         self.auth, self.ring = auth, ring
         self.devices = {}
@@ -254,6 +305,7 @@ class RingService(QObject):
             self.devices[f"{PREFIX}{d.id}"] = {"id": d.id, "name": d.name, "model": d.model,
                                                "subscribed": bool(getattr(d, "has_subscription", False))}
         self.signed_in = True
+        self._failed_since = 0.0
         log(f"Ring: signed in, {len(self.devices)} device(s): "
             + ", ".join(f"{v['name']} ({v['model']})" for v in self.devices.values()))
         self._ui(self.devices_changed)
@@ -262,6 +314,12 @@ class RingService(QObject):
         await self._start_listener()
         self._poll_task = asyncio.ensure_future(self._poll_loop())
         self._dings_task = asyncio.ensure_future(self._dings_loop())
+
+    async def _reconnect(self) -> None:
+        await self._shutdown()
+        self.signed_in = False
+        self._ui(self.state, "busy", "Reconnecting to Ring…")
+        await self._connect_saved()
 
     async def _shutdown(self) -> None:
         for task in (self._poll_task, self._dings_task):
@@ -412,6 +470,12 @@ class RingService(QObject):
                 failures += 1
                 if failures in (1, 10) or failures % 100 == 0:
                     log(f"Ring: quick check failed ({failures}x): {e}")
+                if type(e).__name__ == "AuthenticationError" and failures >= 3 and not self._stopping:
+                    # Ring wants the sign-in renewed (e.g. after the PC slept): reconnect
+                    # with the saved sign-in, which keeps retrying rather than signing out
+                    log("Ring: sign-in needs renewing; reconnecting")
+                    asyncio.ensure_future(self._reconnect())
+                    return
                 await asyncio.sleep(min(60, 3 * failures))  # back off if Ring is unhappy
                 continue
             now = time.time()
