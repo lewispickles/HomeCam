@@ -29,9 +29,10 @@ from .config import log
 FIRST_FRAME_S = 30     # Ring can take a while to wake the camera and start the call
 ANSWER_S = 20          # Ring's answer to our call
 KEEP_ALIVE_S = 20
-ATTEMPTS = 3           # tries to connect before telling the viewers it failed
-RETRY_S = 2            # pause between tries
-LINGER_S = 4           # keep the call a moment after the last viewer leaves (switching views)
+ATTEMPTS = 4           # tries to connect before telling the viewers it failed
+RETRY_S = 3            # pause before the 2nd try (then longer: Ring may still be ending the last call)
+LINGER_S = 30          # keep the call after the last viewer leaves: turning it back on is instant
+COOLDOWN_S = 4         # after ending a call, give Ring this long before starting another
 RECONNECTS = 5         # reconnects after a call that was working drops
 
 NETWORK_HINT = ("couldn't get through your network to Ring's video servers. If you use a VPN, "
@@ -105,6 +106,9 @@ class _RingCall:
         self._resampler = None
         self._video_at = 0.0        # last video frame (for the watchdog)
         self._linger: asyncio.Task | None = None
+        self._gen = 0               # which call the frames belong to (ignore old calls' frames)
+        self._closed_at = 0.0       # when the last call was ended
+        self._closing: asyncio.Task | None = None
 
     # ---- viewers ------------------------------------------------------------------------
     async def attach(self, view: RingLivePlayer) -> None:
@@ -134,9 +138,14 @@ class _RingCall:
             return
         self._linger = None
         if not self.views and self.task is not None:
-            self.task.cancel()
-            self.task = None
+            log(f"{self.serial}: nobody watching the doorbell; ending the Ring call")
+            task, self.task = self.task, None
+            task.cancel()
             await self._close()
+
+    @property
+    def lingering(self) -> bool:
+        return self._linger is not None and not self._linger.done()
 
     def _fail_all(self, why: str) -> None:
         log(f"{self.serial}: Ring live view stopped ({why})")
@@ -152,6 +161,14 @@ class _RingCall:
         tries = 0
         reconnects = 0
         while self.views:
+            # Ring needs a moment to finish ending the previous call before it takes a new one
+            if self._closing is not None:
+                await asyncio.shield(self._closing)
+            wait = self._closed_at + COOLDOWN_S - time.time()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            if not self.views:
+                return
             ok_for, why = await self._session_once()
             await self._close()
             if not self.views:
@@ -171,7 +188,7 @@ class _RingCall:
                 self._fail_all(why)
                 return
             log(f"{self.serial}: Ring live view didn't connect (try {tries}: {why}); trying again")
-            await asyncio.sleep(RETRY_S)
+            await asyncio.sleep(RETRY_S * tries)
 
     async def _session_once(self) -> tuple[float, str]:
         """One call. Returns (seconds it showed video for, why it ended)."""
@@ -186,6 +203,7 @@ class _RingCall:
             return 0.0, "Ring isn't connected"
         t0 = time.time()
         self._session = str(uuid.uuid4())
+        self._gen += 1
         self._video_at = 0.0
         self._resampler = None
         try:
@@ -203,9 +221,11 @@ class _RingCall:
             if not ended.done():
                 ended.set_result(why)
 
+        gen = self._gen
+
         @pc.on("track")
         def _on_track(track):
-            asyncio.ensure_future(self._consume(track, end))
+            asyncio.ensure_future(self._consume(track, end, gen))
 
         @pc.on("connectionstatechange")
         async def _on_state():
@@ -271,7 +291,7 @@ class _RingCall:
         # watch it: first picture, keep-alive, frames stopping
         started_at = 0.0
         kept = time.time()
-        while self.views and not ended.done():
+        while (self.views or self.lingering) and not ended.done():
             await asyncio.wait([ended], timeout=1)
             now = time.time()
             if self._video_at and not started_at:
@@ -296,7 +316,7 @@ class _RingCall:
         why = ended.result() if ended.done() else "nobody watching"
         return ((time.time() - started_at) if started_at else 0.0), why
 
-    async def _consume(self, track, end) -> None:
+    async def _consume(self, track, end, gen: int) -> None:
         loop = asyncio.get_running_loop()
         while True:
             try:
@@ -305,6 +325,8 @@ class _RingCall:
                 if track.kind == "video":
                     end("stream ended")
                 return
+            if gen != self._gen:
+                return   # a frame from a call that has ended
             views = [v for v in self.views if not v._stopped]
             if track.kind == "video":
                 self._video_at = time.time()
@@ -352,20 +374,50 @@ class _RingCall:
                     pass
 
     async def _close(self) -> None:
+        """End the call, telling Ring it's over. Runs to the end even if the caller is
+        cancelled, so a call is never left open at Ring's end."""
         pc, self._pc = self._pc, None
         session, self._session = self._session, ""
-        if pc is not None:
+        self._gen += 1
+        if pc is None and not session:
+            return
+        job = asyncio.ensure_future(_end_call(self.svc, self.serial, pc, session))
+        self._closing = job
+        try:
+            await asyncio.shield(job)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            self._closed_at = time.time()
+            if self._closing is job:
+                self._closing = None
+
+
+async def _end_call(svc, serial: str, pc, session: str) -> None:
+    if session:
+        dev = svc._device(serial)
+        stream = getattr(dev, "_webrtc_streams", {}).get(session) if dev is not None else None
+        # The Ring library just drops the connection; Ring's own apps say "close" first,
+        # which ends the call on the doorbell straight away rather than when it times out.
+        ws = getattr(stream, "websocket", None)
+        if ws is not None and getattr(stream, "session_id", None):
             try:
-                await pc.close()
-            except Exception:
-                pass
-        if session:
-            dev = self.svc._device(self.serial)
-            if dev is not None:
-                try:
-                    await dev.close_webrtc_stream(session)
-                except Exception:
-                    pass
+                import json
+                msg = stream.get_session_message("close", {"reason": {"code": 0, "text": ""}})
+                await asyncio.wait_for(ws.send(json.dumps(msg)), 3)
+            except Exception as e:  # noqa: BLE001
+                log(f"{serial}: couldn't tell Ring the live call ended ({e})")
+        if dev is not None:
+            try:
+                await asyncio.wait_for(dev.close_webrtc_stream(session), 8)
+            except Exception as e:  # noqa: BLE001
+                log(f"{serial}: closing the Ring live call: {e}")
+    if pc is not None:
+        try:
+            await asyncio.wait_for(pc.close(), 5)
+        except Exception:
+            pass
+    log(f"{serial}: Ring live call ended")
 
 
 def _route(pc) -> str:
