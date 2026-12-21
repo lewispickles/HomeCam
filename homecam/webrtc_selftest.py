@@ -14,6 +14,14 @@ import sys
 async def _call(codec: str | None) -> tuple[bool, str]:
     import av
     from aiortc import RTCPeerConnection, VideoStreamTrack
+    try:
+        from .webrtc_tuning import apply as tune
+    except ImportError:
+        from homecam.webrtc_tuning import apply as tune
+    tune()
+    from aiortc import rtcrtpreceiver
+    if not getattr(rtcrtpreceiver.JitterBuffer, "_homecam", False):
+        return False, "HomeCam's larger video buffer didn't apply"
     from aiortc.rtcrtpsender import RTCRtpSender
 
     class Pattern(VideoStreamTrack):

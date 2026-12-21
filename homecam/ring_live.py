@@ -202,6 +202,8 @@ class _RingCall:
         except Exception as e:  # noqa: BLE001
             self._fail_all(f"live view component missing ({e})")
             return 0.0, "component missing"
+        from .webrtc_tuning import apply as tune
+        tune(log)
         dev = self.svc._device(self.serial)
         if dev is None:
             return 0.0, "Ring isn't connected"
@@ -333,6 +335,19 @@ class _RingCall:
                 return
             if gen != self._gen:
                 return   # a frame from a call that has ended
+            if track.kind == "video":
+                # Show the newest picture: if drawing fell behind, skip the frames
+                # waiting in line rather than showing each one late (that was the lag).
+                q = getattr(track, "_queue", None)
+                try:
+                    while q is not None and q.qsize() > 0:
+                        newer = q.get_nowait()
+                        if newer is None:
+                            end("stream ended")
+                            return
+                        f = newer
+                except Exception:
+                    pass
             views = [v for v in self.views if not v._stopped]
             if track.kind == "video":
                 self._video_at = time.time()

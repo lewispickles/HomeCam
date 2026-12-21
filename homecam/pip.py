@@ -276,6 +276,14 @@ class PipWindow(QWidget):
         elif self.current == serial:
             self.show_camera(next(iter(self.streams)))
 
+    def running(self) -> list[str]:
+        """Cameras streaming in the PiP (the one on show and those in the background)."""
+        return [k for k, s in self.streams.items() if s.wanted]
+
+    def stop_others(self) -> None:
+        for k in [k for k in self.streams if k != self.current]:
+            self.remove_camera(k)
+
     def _stream_changed(self, serial: str) -> None:
         if serial == self.current:
             self.update()
@@ -319,8 +327,12 @@ class PipWindow(QWidget):
     def _buttons(self):
         """[(rect, key, glyph, label)] right to left; labels are dropped if it's too narrow."""
         muted = self._muted
-        items = [("close", "close", "Close"), ("popout", "popout", "Window"),
-                 ("mute", "mute" if muted else "volume", "Sound off" if muted else "Sound on")]
+        several = len(self.running()) > 1
+        items = [("close", "close", "Close all" if several else "Close")]
+        if several:   # stop just the camera on show, keep the rest going
+            items.append(("stopone", "stop", "Stop this"))
+        items += [("popout", "popout", "Window"),
+                  ("mute", "mute" if muted else "volume", "Sound off" if muted else "Sound on")]
         fm = QFontMetrics(self._bar_font())
         widths = [16 + 8 + fm.horizontalAdvance(lbl) + 14 for _k, _g, lbl in items]
         labelled = sum(widths) + 150 <= self.width()
@@ -520,6 +532,8 @@ class PipWindow(QWidget):
     def _click(self, key: str) -> None:
         if key == "close":
             self.close()
+        elif key == "stopone" and self.current:
+            self.remove_camera(self.current)
         elif key == "popout" and self.current:
             self.open_full.emit(self.current)  # the app moves it out of the PiP
         elif key == "mute":
@@ -548,10 +562,12 @@ class PipWindow(QWidget):
             act.setCheckable(True)
             act.setChecked(cam.serial == self.current)
             act.setEnabled(cam.online or cam.serial in self.streams)
-        if len(self.streams) > 1 and self.current:
+        if len(self.streams) > 1:
             m.addSeparator()
-            m.addAction(f"Stop {self.ctx.display_name(self.current)} (keep the others)",
-                        lambda s=self.current: self.remove_camera(s))
+            hdr = m.addAction("Stop a camera (the others keep running)")
+            hdr.setEnabled(False)
+            for k in sorted(self.streams, key=lambda k: self.ctx.display_name(k).lower()):
+                m.addAction(f"■  Stop {self.ctx.display_name(k)}", lambda k=k: self.remove_camera(k))
         return m
 
     def contextMenuEvent(self, e) -> None:
@@ -571,6 +587,10 @@ class PipWindow(QWidget):
         m.addSeparator()
         if self.stream is not None:
             m.addAction("Reconnect", lambda s=self.stream: (s.stop(), s.start()))
+        if len(self.streams) > 1 and self.current:
+            m.addAction(f"Stop {self.ctx.display_name(self.current)}  (Delete)",
+                        lambda s=self.current: self.remove_camera(s))
+            m.addAction("Stop the other cameras", self.stop_others)
         m.addAction("Close (stops all cameras)", self.close)
         m.exec(e.globalPos())
 
@@ -584,6 +604,8 @@ class PipWindow(QWidget):
     def keyPressEvent(self, e) -> None:
         if e.key() == Qt.Key_Escape:
             self.close()
+        elif e.key() == Qt.Key_Delete and self.current:
+            self.remove_camera(self.current)
         else:
             super().keyPressEvent(e)
 
