@@ -90,7 +90,8 @@ class ImageCache:
                 self.ring_ready(ev.key, data)
                 callback(data)
                 return
-            import time as _t
+            if ring is not None:
+                ring.request_picture(ev.key)   # take one from its recording
             callback(None)
             return
         if p.exists():

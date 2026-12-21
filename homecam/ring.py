@@ -108,6 +108,8 @@ class RingService(QObject):
         self.players: set = set()     # Ring live calls running now (RingLivePlayer)
         self._alias: dict[str, str] = {}   # event key -> the key it was merged into
         self._renewed = False         # push registration already renewed this session
+        self._thumb_tried: dict[str, float] = {}   # event key -> when a recording picture was tried
+        self._thumb_sem = None        # at most 2 recordings downloaded at once for pictures
         self._stopping = False        # stop()/sign_out() called: don't reconnect
         self._failed_since = 0.0      # quick check failing continuously since (time)
         self.last_check = 0.0         # last successful "anyone at the door?" check
@@ -211,6 +213,20 @@ class RingService(QObject):
 
     def fetch_recording(self, ev: Event, out_dir: Path) -> None:
         self._submit(self._recording(ev, out_dir))
+
+    def request_picture(self, key: str) -> None:
+        """An event on screen has no picture (from before HomeCam was open, or the alert
+        picture didn't come): take one from its Ring recording. GUI thread."""
+        ev = self.events.get(key) or self.events.get(self._key(key))
+        if ev is None or not self.signed_in or self.image(key):
+            return
+        if time.time() * 1000 - ev.time_ms < 60_000:
+            return  # just happened: the alert is fetching its picture, recording not saved yet
+        tried = self._thumb_tried.get(ev.key)
+        if tried and time.time() - tried < 300:
+            return
+        self._thumb_tried[ev.key] = time.time()
+        self._submit(self._picture_from_recording(ev))
 
     def refresh(self) -> None:
         if self.signed_in:
@@ -675,6 +691,26 @@ class RingService(QObject):
             self._set_image(ev, data, "Ring snapshot")
 
     # recordings ------------------------------------------------------------------------
+    async def _picture_from_recording(self, ev: Event) -> None:
+        if self._thumb_sem is None:
+            self._thumb_sem = asyncio.Semaphore(2)
+        async with self._thumb_sem:
+            if self.image(ev.key):
+                return
+            dev = self._device(ev.serial)
+            if dev is None:
+                return
+            try:
+                data = await dev.async_recording_download(int(ev.msg_id), timeout=60)
+            except Exception as e:  # noqa: BLE001
+                log(f"Ring: no recording for the {ev.category} at {ev.when:%d %b %H:%M} yet ({e})")
+                return
+            if not data:
+                return
+            jpeg = await asyncio.get_running_loop().run_in_executor(None, _frame_from_mp4, data)
+            if jpeg:
+                self._set_image(ev, jpeg, "its recording")
+
     async def _recording(self, ev: Event, out_dir: Path) -> None:
         dev = self._device(ev.serial)
         if dev is None:
@@ -698,6 +734,24 @@ class RingService(QObject):
             self._ui(self.recording_failed, ev, f"Couldn't save the recording: {e}")
             return
         self._ui(self.recording_ready, ev, str(path))
+
+
+def _frame_from_mp4(data: bytes) -> bytes | None:
+    """A picture from about a second into a Ring recording (who's at the door)."""
+    import io
+    try:
+        import av
+        from .ring_live import RingLivePlayer
+        with av.open(io.BytesIO(data)) as c:
+            best = None
+            for f in c.decode(c.streams.video[0]):
+                best = f
+                if f.time is not None and f.time >= 1.0:
+                    break
+            return RingLivePlayer._to_jpeg(best) if best is not None else None
+    except Exception as e:  # noqa: BLE001
+        log(f"Ring: couldn't take a picture from a recording: {e}")
+        return None
 
 
 # ---- the ding-dong ---------------------------------------------------------------------
