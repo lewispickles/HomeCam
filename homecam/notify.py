@@ -8,7 +8,7 @@ import time
 
 from PySide6.QtCore import QPoint, QTimer, Qt, Signal
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QPushButton,
-                               QSystemTrayIcon, QVBoxLayout)
+                               QStackedLayout, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from . import theme
 from .backend import Event
@@ -58,6 +58,31 @@ class Popup(QFrame):
         self.img.setFixedSize(328, 184)
         self.img.setAlignment(Qt.AlignCenter)
         self.img.setStyleSheet(f"background: #0b0d10; border-radius: 8px; color: {theme.MUTED};")
+        self.ctx = ctx
+        self.player = None
+        self.audio = None
+        self.video = None
+        # doorbell pressed: show who's there live, right in the alert
+        ring = getattr(ctx, "ring", None)
+        self.live_wanted = (ev.serial.startswith("ring-") and ev.category == "doorbell"
+                            and ring is not None and getattr(ring, "signed_in", False)
+                            and ctx.cfg.get("ring_alert_live", True))
+        screen = self.img
+        if self.live_wanted:
+            from PySide6.QtMultimediaWidgets import QVideoWidget
+            self.video = QVideoWidget()
+            self.video.setFixedSize(328, 184)
+            self.video.setStyleSheet("background: #0b0d10;")
+            screen = QWidget()
+            screen.setFixedSize(328, 184)
+            self.stack = QStackedLayout(screen)
+            self.stack.setContentsMargins(0, 0, 0, 0)
+            self.stack.addWidget(self.img)
+            self.stack.addWidget(self.video)
+            self.live_badge = QLabel("● LIVE", self.video)
+            self.live_badge.setStyleSheet("background: rgba(220,40,40,0.85); color: white; "
+                                          "border-radius: 4px; padding: 1px 6px; font-weight: 600;")
+            self.live_badge.move(8, 8)
         head = QLabel(f"<b>{ctx.display_name(ev.serial)}</b> &nbsp;"
                       f"<span style='color:{colour}'>{EVENT_LABELS.get(ev.category, ev.category)}</span>"
                       f"&nbsp; <span style='color:{theme.MUTED}'>{ev.when:%H:%M:%S}</span>")
@@ -74,30 +99,87 @@ class Popup(QFrame):
         theme.set_icon(b_open, "events", "white", 13)
         b_open.clicked.connect(lambda: (self.clicked.emit(ev), self.close()))
         btns = QHBoxLayout()
+        if self.live_wanted:
+            self.b_sound = QPushButton("  Listen")
+            theme.set_icon(self.b_sound, "sound", px=13)
+            self.b_sound.setToolTip("Hear the doorbell's microphone")
+            self.b_sound.clicked.connect(self._toggle_sound)
+            btns.addWidget(self.b_sound)
+            b_live.setText("  Open live")
         btns.addWidget(b_live)
         btns.addWidget(b_open)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 10, 12, 12)
         lay.setSpacing(8)
         lay.addLayout(top)
-        lay.addWidget(self.img)
+        lay.addWidget(screen)
         lay.addLayout(btns)
         self.seconds = max(3, seconds)
+        if self.live_wanted:
+            # long enough to see who it is and get to the door; hover keeps it open
+            self.seconds = max(self.seconds, int(ctx.cfg.get("ring_alert_live_seconds", 90)))
         self.timer = QTimer(self, singleShot=True, timeout=self.close)
         self.timer.start(self.seconds * 1000)
+        if self.live_wanted:
+            self._start_live()
+
+    # ---- doorbell live video --------------------------------------------------------
+    def _start_live(self) -> None:
+        try:
+            from .ring_live import RingLivePlayer
+        except Exception:
+            return
+        p = self.player = RingLivePlayer(self.ctx.ring, self.ev.serial, max_width=656, parent=self)
+        p.frame.connect(self._frame)
+        p.started.connect(lambda: self.stack.setCurrentWidget(self.video))
+        p.failed.connect(self._live_failed)
+        p.audio.connect(self._sound)
+        p.start()
+
+    def _frame(self, vf) -> None:
+        if self.video is not None:
+            self.video.videoSink().setVideoFrame(vf)
+
+    def _live_failed(self, why: str) -> None:
+        self.player = None
+        self.stack.setCurrentWidget(self.img)
+        self.img.setToolTip(f"Live view: {why}")
+        if hasattr(self, "b_sound"):
+            self.b_sound.setEnabled(False)
+
+    def _toggle_sound(self) -> None:
+        if self.player is None:
+            return
+        on = self.player.muted
+        self.player.set_muted(not on)
+        self.b_sound.setText("  Mute" if on else "  Listen")
+        if not on and self.audio is not None:
+            self.audio.stop() if hasattr(self.audio, "stop") else None
+            self.audio = None
+
+    def _sound(self, data: bytes) -> None:
+        if self.player is None or self.player.muted:
+            return
+        if self.audio is None:
+            from .lanplayer import LanAudio
+            self.audio = LanAudio(self)
+        self.audio.push(data)
 
     def set_image(self, data) -> None:
         pm = pixmap_from(data)
         if pm:
             from .events import rounded
             self.img.setPixmap(rounded(pm, self.img.size(), 8))
-            if self.ev.serial.startswith("ring-") and self.timer.isActive():
+            if self.live_wanted and self.player is not None and self.player.got_video:
+                return   # already showing live video
+            if self.ev.serial.startswith("ring-") and self.timer.isActive() and not self.live_wanted:
                 # the doorbell picture comes a few seconds after the alert: give it
                 # the full time on screen once it's in (and again if a better one follows)
                 self.timer.start(self.seconds * 1000)
         elif self.ev.serial.startswith("ring-"):
-            self.img.setText("Getting the picture…")
-            self.timer.start(max(self.seconds, 45) * 1000)  # stay up until it's in
+            self.img.setText("Connecting to the doorbell…" if self.live_wanted else "Getting the picture…")
+            if not self.live_wanted:
+                self.timer.start(max(self.seconds, 45) * 1000)  # stay up until it's in
         else:
             self.img.setText("no picture")
 
@@ -115,6 +197,9 @@ class Popup(QFrame):
             self.close()
 
     def closeEvent(self, e) -> None:
+        if self.player is not None:
+            self.player.stop()
+            self.player = None
         self.closed.emit(self)
         super().closeEvent(e)
 

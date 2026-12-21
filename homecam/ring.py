@@ -342,6 +342,14 @@ class RingService(QObject):
             if task is not None:
                 task.cancel()
         self._poll_task = self._dings_task = None
+        for call in list(getattr(self, "live_calls", {}).values()):
+            if call.task is not None:
+                call.task.cancel()
+                call.task = None
+            try:
+                await call._close()
+            except Exception:
+                pass
         if self.listener is not None:
             try:
                 await self.listener.stop()
@@ -637,36 +645,31 @@ class RingService(QObject):
             await task
 
     async def _grab_frame(self, serial: str) -> bytes | None:
-        """One picture from live video: from a live view that's already open, or a
-        short hidden call made just for it."""
+        """One picture from live video. It joins the doorbell's shared live call, so if
+        the doorbell is already open live anywhere (or the alert is showing it) no
+        extra call is made."""
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
 
         def got(jpeg):
             loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(jpeg))
 
-        running = [p for p in self.players if p.serial == serial and not p._stopped]
-        player = None
-        if running:
-            running[0].grab(got)
-        else:
-            try:
-                from .ring_live import RingLivePlayer
-            except Exception as e:  # noqa: BLE001
-                log(f"Ring: no live video for the picture ({e})")
-                return None
-            player = RingLivePlayer(self, serial)
-            player.grab_only = True
-            player.grab(got)
-            await player._run()
+        try:
+            from .ring_live import RingLivePlayer
+        except Exception as e:  # noqa: BLE001
+            log(f"Ring: no live video for the picture ({e})")
+            return None
+        player = RingLivePlayer(self, serial)
+        player.grab_only = True
+        player.grab(got)
+        player.start()
         try:
             return await asyncio.wait_for(fut, GRAB_S)
         except asyncio.TimeoutError:
             log(f"Ring: no picture from live video within {GRAB_S}s")
             return None
         finally:
-            if player is not None:
-                player.stop()
+            player.stop()
 
     async def _snapshot_bytes(self, ev: Event) -> bytes | None:
         dev = self._device(ev.serial)
