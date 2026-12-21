@@ -131,9 +131,14 @@ class PipStream(QObject):
             self.ctx.lan_failed(self.serial, why, p.got_video, p.fmt)
         if self.wanted:
             self.stop()
-            self.msg = "Reconnecting…"
-            self._changed()
-            self.retry.start(1500)
+            if p.fmt == "webrtc":
+                self.msg = f"Doorbell: {why} — trying again in a minute"
+                self._changed()
+                self.retry.start(60_000)
+            else:
+                self.msg = "Reconnecting…"
+                self._changed()
+                self.retry.start(1500)
 
     def set_muted(self, muted: bool) -> None:
         self.audio.setMuted(muted)

@@ -499,7 +499,12 @@ class CameraTile(QFrame):
             self.ctx.lan_failed(self.cam.serial, why, p.got_video, p.fmt)
         log(f"{self.cam.serial}: LAN stream stopped ({why})")
         if self._wanted:
-            self._reconnect("Reconnecting…", delay=1500)
+            if p.fmt == "webrtc":
+                # the doorbell has already been tried several times: don't keep
+                # hammering it (each try is a new call that keeps it busy)
+                self._reconnect(f"Doorbell: {why}\nTrying again in a minute — or click Retry", delay=60_000)
+            else:
+                self._reconnect("Reconnecting…", delay=1500)
 
     def _make_player(self) -> None:
         if self.player is not None:

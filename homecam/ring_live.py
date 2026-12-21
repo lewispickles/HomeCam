@@ -35,6 +35,9 @@ LINGER_S = 30          # keep the call after the last viewer leaves: turning it 
 COOLDOWN_S = 4         # after ending a call, give Ring this long before starting another
 RECONNECTS = 5         # reconnects after a call that was working drops
 
+BUSY = "the doorbell is still busy with an earlier live view"
+BUSY_WAIT_S = 20       # a busy doorbell: wait this long (x try) before trying again
+
 NETWORK_HINT = ("couldn't get through your network to Ring's video servers. If you use a VPN, "
                 "let HomeCam bypass it (split tunnelling) or try with it off")
 
@@ -187,8 +190,9 @@ class _RingCall:
             if tries >= ATTEMPTS:
                 self._fail_all(why)
                 return
-            log(f"{self.serial}: Ring live view didn't connect (try {tries}: {why}); trying again")
-            await asyncio.sleep(RETRY_S * tries)
+            wait = BUSY_WAIT_S * tries if why == BUSY else RETRY_S * tries
+            log(f"{self.serial}: Ring live view didn't connect (try {tries}: {why}); trying again in {wait}s")
+            await asyncio.sleep(wait)
 
     async def _session_once(self) -> tuple[float, str]:
         """One call. Returns (seconds it showed video for, why it ended)."""
@@ -302,7 +306,9 @@ class _RingCall:
                 ice = getattr(pc, "iceConnectionState", "unknown")
                 log(f"{self.serial}: no Ring video in {FIRST_FRAME_S}s; network link {ice}, "
                     f"Ring offered {kinds}")
-                end("no picture from Ring" if ice in ("completed", "connected", "unknown") else NETWORK_HINT)
+                # Network fine, Ring answered, but no video: the doorbell's camera is still
+                # streaming to an earlier call (one that wasn't ended), so give it time
+                end(BUSY if ice in ("completed", "connected", "unknown") else NETWORK_HINT)
                 break
             if self._video_at and now - self._video_at > 10:
                 end("video stopped")
