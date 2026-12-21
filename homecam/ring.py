@@ -700,6 +700,19 @@ class RingService(QObject):
             dev = self._device(ev.serial)
             if dev is None:
                 return
+            loop = asyncio.get_running_loop()
+            # 1. read just the start of the recording from Ring's server (a few hundred KB)
+            try:
+                url = await dev.async_recording_url(int(ev.msg_id))
+            except Exception as e:  # noqa: BLE001
+                log(f"Ring: no recording for the {ev.category} at {ev.when:%d %b %H:%M} yet ({e})")
+                return
+            if url:
+                jpeg = await loop.run_in_executor(None, _frame_from_url, url)
+                if jpeg:
+                    self._set_image(ev, jpeg, "the start of its recording")
+                    return
+            # 2. fallback: fetch the clip into memory (never saved to disk), take the frame
             try:
                 data = await dev.async_recording_download(int(ev.msg_id), timeout=60)
             except Exception as e:  # noqa: BLE001
@@ -707,7 +720,8 @@ class RingService(QObject):
                 return
             if not data:
                 return
-            jpeg = await asyncio.get_running_loop().run_in_executor(None, _frame_from_mp4, data)
+            jpeg = await loop.run_in_executor(None, _frame_from_mp4, data)
+            del data
             if jpeg:
                 self._set_image(ev, jpeg, "its recording")
 
@@ -736,19 +750,35 @@ class RingService(QObject):
         self._ui(self.recording_ready, ev, str(path))
 
 
+def _first_second(container) -> bytes | None:
+    from .ring_live import RingLivePlayer
+    best = None
+    for f in container.decode(container.streams.video[0]):
+        best = f
+        if f.time is not None and f.time >= 1.0:
+            break
+    return RingLivePlayer._to_jpeg(best) if best is not None else None
+
+
+def _frame_from_url(url: str) -> bytes | None:
+    """A picture from about a second into a Ring recording, reading only the start of
+    the file over the web (FFmpeg asks the server for just the parts it needs)."""
+    try:
+        import av
+        with av.open(url, options={"rw_timeout": "15000000", "timeout": "15000000"}, timeout=20) as c:
+            return _first_second(c)
+    except Exception as e:  # noqa: BLE001
+        log(f"Ring: couldn't read the start of a recording ({type(e).__name__}: {e}); downloading it instead")
+        return None
+
+
 def _frame_from_mp4(data: bytes) -> bytes | None:
     """A picture from about a second into a Ring recording (who's at the door)."""
     import io
     try:
         import av
-        from .ring_live import RingLivePlayer
         with av.open(io.BytesIO(data)) as c:
-            best = None
-            for f in c.decode(c.streams.video[0]):
-                best = f
-                if f.time is not None and f.time >= 1.0:
-                    break
-            return RingLivePlayer._to_jpeg(best) if best is not None else None
+            return _first_second(c)
     except Exception as e:  # noqa: BLE001
         log(f"Ring: couldn't take a picture from a recording: {e}")
         return None
