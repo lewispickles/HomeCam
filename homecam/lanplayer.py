@@ -23,6 +23,7 @@ from .backend import CREATE_NO_WINDOW
 from .config import log, logs_dir
 
 BEHIND_S = 0.4        # skip drawing frames that are this late (decoder can't keep up)
+DECODE_THREADS = 2       # decoder threads per stream (all cores competed with games)
 FIRST_FRAME_S = 12    # give up if no picture arrives within this long
 
 
@@ -42,12 +43,20 @@ class LanPlayer(QObject):
     audio = Signal(bytes)       # 16 kHz mono signed 16-bit PCM
     started = Signal()          # first picture is up
     failed = Signal(str)        # stream stopped or never started (reason)
+    _tick = Signal()            # internal: a new picture is waiting
 
     def __init__(self, serial: str, cmd: list[str], env: dict, fmt: str = "mpegps",
                  max_width: int = 0, parent=None):
         super().__init__(parent)
         self.serial, self.cmd, self.env, self.fmt = serial, cmd, env, fmt
         self.max_width = max_width          # downscale for small tiles (0 = full size)
+        self.draw = True                    # False: keep decoding but make no pictures (hidden)
+        self.min_interval = 0.0             # seconds between pictures (0 = every frame)
+        self._latest = None                 # newest picture, waiting for the GUI thread
+        self._posted = False
+        self._last_drawn = 0.0
+        self._lock = threading.Lock()
+        self._tick.connect(self._deliver)
         self.muted = True
         self._stop = threading.Event()
         self._proc: subprocess.Popen | None = None
@@ -114,6 +123,7 @@ class LanPlayer(QObject):
             for target in (getattr(vs, "codec_context", None), vs):
                 try:  # frame threading would add a frame or more of delay
                     target.thread_type = "SLICE"
+                    target.thread_count = DECODE_THREADS   # leave the other cores to the PC
                     break
                 except Exception:
                     continue
@@ -161,6 +171,15 @@ class LanPlayer(QObject):
         self._fail("stream ended")
 
     def _emit_frame(self, f) -> None:
+        if not self.got_video:
+            self.got_video = True
+            self.started.emit()
+        if not self.draw:
+            return    # hidden (e.g. a background camera in the PiP): no picture needed
+        now = time.monotonic()
+        if self.min_interval and now - self._last_drawn < self.min_interval:
+            return
+        self._last_drawn = now
         from PySide6.QtMultimedia import QVideoFrame
         w, h = f.width, f.height
         if self.max_width and w > self.max_width:
@@ -169,10 +188,25 @@ class LanPlayer(QObject):
         rgb = f.reformat(width=w, height=h, format="rgb24")
         plane = rgb.planes[0]
         img = QImage(bytes(plane), w, h, plane.line_size, QImage.Format_RGB888).copy()
-        if not self.got_video:
-            self.got_video = True
-            self.started.emit()
-        self.frame.emit(QVideoFrame(img))
+        self._offer(QVideoFrame(img))
+
+    def _offer(self, vf) -> None:
+        """Hand the newest picture to the GUI thread. If it hasn't drawn the last one
+        yet (the PC is busy, e.g. a game), replace it rather than queueing another:
+        queued pictures used to pile up in memory and make everything stall."""
+        with self._lock:
+            self._latest = vf
+            if self._posted:
+                return
+            self._posted = True
+        self._tick.emit()
+
+    def _deliver(self) -> None:
+        with self._lock:
+            vf, self._latest = self._latest, None
+            self._posted = False
+        if vf is not None:
+            self.frame.emit(vf)
 
 
 class LanAudio(QObject):

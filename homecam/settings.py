@@ -598,6 +598,9 @@ class SettingsView(QWidget):
         self.a_lan.setChecked(bool(c.get("ezviz_lan", True)))
         self.a_upd = QCheckBox("Check for updates automatically (at start and every few hours)")
         self.a_upd.setChecked(bool(c.get("update_auto", True)))
+        self.a_game = QCheckBox("Game-friendly: let games and other apps go first, and ease off the "
+                                "picture-in-picture while a full-screen game is in front")
+        self.a_game.setChecked(bool(c.get("game_friendly", True)))
         upd_btn = QPushButton("Check for updates")
         upd_btn.clicked.connect(lambda: getattr(self.ctx, "check_updates", lambda manual=True: None)(True))
         ver_row = QWidget()
@@ -616,6 +619,7 @@ class SettingsView(QWidget):
         f.addRow(self.a_lan)
         f.addRow("Version", ver_row)
         f.addRow(self.a_upd)
+        f.addRow(self.a_game)
         f.addRow("Memory in use", self.mem_lbl)
         f.addRow("Check for new events every", self.a_poll)
         f.addRow(self.a_push)
@@ -651,10 +655,13 @@ class SettingsView(QWidget):
             "live_autostart": self.a_auto.isChecked(),
             "low_latency": self.a_lat.isChecked(),
             "update_auto": self.a_upd.isChecked(),
+            "game_friendly": self.a_game.isChecked(),
             "ezviz_lan": self.a_lan.isChecked(),
         })
         c.save()
         _set_autostart(self.a_boot.isChecked())
+        from .gamefriendly import set_priority
+        set_priority(self.a_game.isChecked(), log)
 
 
 # ---------------------------------------------------------------- memory

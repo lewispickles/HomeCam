@@ -53,6 +53,20 @@ class PipStream(QObject):
         self.lanp = None
         self.lan_audio = None
         self.battery_timer = QTimer(self, singleShot=True, timeout=self._battery_stop)
+        self.shown = True          # the camera on show (others run in the background)
+        self.width_px = 1280       # make pictures this wide (the PiP's size)
+        self.min_interval = 0.0    # seconds between pictures (a full-screen game is in front)
+        self._last_frame = 0.0
+
+    def set_view(self, shown: bool, width_px: int, min_interval: float) -> None:
+        """Only the camera on show needs pictures, at the PiP's size; background
+        cameras keep their stream going but cost almost nothing."""
+        self.shown, self.width_px, self.min_interval = shown, width_px, min_interval
+        p = self.lanp
+        if p is not None:
+            p.draw = shown
+            p.max_width = width_px
+            p.min_interval = min_interval
 
     def _changed(self) -> None:
         self.changed.emit(self.serial)
@@ -98,14 +112,16 @@ class PipStream(QObject):
     def _start_lan(self) -> None:
         if self.kind == "ring":
             from .ring_live import RingLivePlayer
-            p = RingLivePlayer(self.ctx.ring, self.serial, max_width=1280, parent=self)
+            p = RingLivePlayer(self.ctx.ring, self.serial, max_width=self.width_px, parent=self)
         else:
             from .lanplayer import LanPlayer
             spec = self.ctx.lan_spec(self.serial)
             if not spec:
                 self._on_error(None, "LAN stream not ready")
                 return
-            p = LanPlayer(self.serial, spec["cmd"], spec["env"], spec["fmt"], max_width=1280, parent=self)
+            p = LanPlayer(self.serial, spec["cmd"], spec["env"], spec["fmt"], max_width=self.width_px, parent=self)
+        p.draw, p.min_interval = self.shown, self.min_interval
+        p.max_width = self.width_px
         p.frame.connect(lambda vf, p=p: self.sink.setVideoFrame(vf) if p is self.lanp else None)
         p.failed.connect(lambda why, p=p: self._lan_stopped(p, why))
         p.audio.connect(self._lan_sound)
@@ -197,7 +213,17 @@ class PipStream(QObject):
             self._on_error(None, "stream ended")
 
     def _on_frame(self, frame) -> None:
+        if not self.shown and self.frame is not None:
+            return    # running in the background: don't make pictures nobody sees
+        if self.min_interval:
+            import time as _t
+            now = _t.monotonic()
+            if now - self._last_frame < self.min_interval and self.frame is not None:
+                return
+            self._last_frame = now
         img = frame.toImage()
+        if not img.isNull() and img.width() > self.width_px * 1.2:
+            img = img.scaledToWidth(self.width_px, Qt.FastTransformation)
         if not img.isNull():
             self.frame = img
             if self.msg:
@@ -228,6 +254,9 @@ class PipWindow(QWidget):
         self._closing = False
 
         self.hide_ui = QTimer(self, singleShot=True, interval=1800, timeout=self._unhover)
+        self._gaming = False
+        self.game_check = QTimer(self, interval=2000, timeout=self._update_views)
+        self.game_check.start()
         self.save_geo = QTimer(self, singleShot=True, interval=600, timeout=self._remember)
 
         geo = ctx.cfg.get("pip_window")
@@ -253,10 +282,26 @@ class PipWindow(QWidget):
             s.start()
         self.show_camera(cam.serial)
 
+    def _update_views(self) -> None:
+        """Pictures only for the camera on show, at the PiP's size; fewer per second
+        while a full-screen game is in front (when game-friendly mode is on)."""
+        gaming = False
+        if self.ctx.cfg.get("game_friendly", True):
+            from .gamefriendly import fullscreen_app
+            gaming = fullscreen_app()
+        if gaming != self._gaming:
+            self._gaming = gaming
+            log(f"PiP: {'full-screen app in front, drawing 10 frames a second' if gaming else 'back to full frame rate'}")
+        width = max(320, int(self.width() * self.devicePixelRatioF()))
+        width -= width % 2
+        for k, s in self.streams.items():
+            s.set_view(k == self.current, width, 0.1 if gaming else 0.0)
+
     def show_camera(self, serial: str) -> None:
         if serial not in self.streams:
             return
         self.current = serial
+        self._update_views()
         for k, s in self.streams.items():  # only the camera on show is heard
             s.set_muted(self._muted or k != serial)
         self.setWindowTitle(f"{self.ctx.display_name(serial)} — PiP")
@@ -316,6 +361,8 @@ class PipWindow(QWidget):
         super().resizeEvent(e)
         if getattr(self, "save_geo", None) is not None:
             self.save_geo.start()
+        if getattr(self, "game_check", None) is not None and self.streams:
+            self._update_views()
 
     # ---- the hover bar: camera drop-down and labelled buttons ------------------------
     def _bar_font(self, bold=False) -> QFont:
@@ -372,7 +419,8 @@ class PipWindow(QWidget):
         p.fillRect(r, QColor("#000000"))
         s = self.stream
         if s is not None and s.frame is not None:
-            img = s.frame.scaled(r.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            img = s.frame.scaled(r.size(), Qt.KeepAspectRatio,
+                                 Qt.FastTransformation if self._gaming else Qt.SmoothTransformation)
             p.drawImage((r.width() - img.width()) // 2, (r.height() - img.height()) // 2, img)
         msg = s.msg if s is not None else "No camera"
         if msg:

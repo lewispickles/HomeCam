@@ -48,6 +48,7 @@ class RingLivePlayer(QObject):
     audio = Signal(bytes)       # 16 kHz mono signed 16-bit PCM
     started = Signal()
     failed = Signal(str)
+    _tick = Signal()            # internal: a new picture is waiting
 
     def __init__(self, service, serial: str, max_width: int = 0, parent=None):
         super().__init__(parent)
@@ -56,6 +57,12 @@ class RingLivePlayer(QObject):
         self.muted = True
         self.got_video = False
         self.grab_only = False   # only wants a picture (the doorbell alert's), not video
+        self.draw = True         # False: hidden (background PiP camera), no pictures needed
+        self.min_interval = 0.0  # seconds between pictures (0 = every frame)
+        self._last_drawn = 0.0
+        self._latest = None
+        self._posted = False
+        self._tick.connect(self._deliver)
         self._stopped = False
         self._grabs: list = []   # callbacks(jpeg bytes | None) waiting for the next picture
 
@@ -75,6 +82,20 @@ class RingLivePlayer(QObject):
 
     def set_muted(self, muted: bool) -> None:
         self.muted = muted
+
+    def _offer(self, vf) -> None:
+        """Newest picture for the GUI thread; replaces one not drawn yet (no pile-up)."""
+        self._latest = vf
+        if self._posted:
+            return
+        self._posted = True
+        self._tick.emit()
+
+    def _deliver(self) -> None:
+        vf, self._latest = self._latest, None
+        self._posted = False
+        if vf is not None and not self._stopped:
+            self.frame.emit(vf)
 
     def _fail(self, why: str) -> None:
         if self._stopped:
@@ -360,9 +381,15 @@ class _RingCall:
                             _safe(cb, jpeg)
                         if v.grab_only:
                             v.stop()
-                watchers = [v for v in views if not v.grab_only and not v._stopped]
+                now = time.time()
+                for v in views:
+                    if not v.grab_only and not v.got_video and not v._stopped:
+                        v.got_video = True
+                        self.svc._ui(v.started)
+                watchers = [v for v in views if not v.grab_only and not v._stopped and v.draw
+                            and not (v.min_interval and now - v._last_drawn < v.min_interval)]
                 if not watchers or self._busy:
-                    continue   # still drawing the last one: stay live, skip this frame
+                    continue   # nobody needs this one, or still drawing the last
                 self._busy = True
                 try:
                     widths = [v.max_width for v in watchers]
@@ -375,10 +402,8 @@ class _RingCall:
                 for v in watchers:
                     if v._stopped:
                         continue
-                    if not v.got_video:
-                        v.got_video = True
-                        self.svc._ui(v.started)
-                    self.svc._ui(v.frame, vf)
+                    v._last_drawn = now
+                    v._offer(vf)
             elif track.kind == "audio":
                 listeners = [v for v in views if not v.muted and not v.grab_only]
                 if not listeners:

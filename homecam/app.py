@@ -752,6 +752,8 @@ def main(argv: list[str]) -> int:
     server.listen("HomeCam-single-instance")
 
     cfg = Config()
+    from .gamefriendly import set_priority
+    set_priority(bool(cfg.get("game_friendly", True)), log)
     backend = EzvizBackend(cfg)
     ctx = Context(cfg, backend, CloudProxies(backend))
     from .openapi import OpenApi
