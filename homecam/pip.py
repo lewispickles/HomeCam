@@ -195,6 +195,7 @@ class PipStream(QObject):
         self.kind = ""
 
     def _battery_stop(self) -> None:
+        log(f"{self.serial}: battery camera stopped after its viewing time (saves its battery)")
         self.stop()
         self.frame = None
         self.msg = "Battery camera paused to save battery\nDouble-click to wake"
@@ -237,7 +238,11 @@ class PipWindow(QWidget):
     streams_changed = Signal()     # cameras added/removed (for remembering them)
 
     def __init__(self, ctx):
-        super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        # WindowDoesNotAcceptFocus: clicking or dragging the PiP never takes the keyboard
+        # away from what you're doing (a game), so no key press can reach the PiP
+        super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+                         | Qt.WindowDoesNotAcceptFocus)
+        self._why = ""
         self.ctx = ctx
         self.setWindowTitle("HomeCam — picture-in-picture")
         self.setAttribute(Qt.WA_DeleteOnClose)
@@ -308,16 +313,21 @@ class PipWindow(QWidget):
         self.ctx.cfg.set("pip_current", serial)
         self.update()
 
-    def remove_camera(self, serial: str) -> None:
+    def close_pip(self, why: str) -> None:
+        self._why = why
+        self.close()
+
+    def remove_camera(self, serial: str, why: str = "") -> None:
         """Stop one camera; close the PiP if it was the last."""
         s = self.streams.pop(serial, None)
         if s is None:
             return
+        log(f"{serial}: stopped in the PiP ({why or 'stopped'})")
         s.stop()
         s.deleteLater()
         self.streams_changed.emit()
         if not self.streams:
-            self.close()
+            self.close_pip(f"last camera stopped ({why or 'stopped'})")
         elif self.current == serial:
             self.show_camera(next(iter(self.streams)))
 
@@ -327,7 +337,7 @@ class PipWindow(QWidget):
 
     def stop_others(self) -> None:
         for k in [k for k in self.streams if k != self.current]:
-            self.remove_camera(k)
+            self.remove_camera(k, "Stop the other cameras")
 
     def _stream_changed(self, serial: str) -> None:
         if serial == self.current:
@@ -579,9 +589,9 @@ class PipWindow(QWidget):
 
     def _click(self, key: str) -> None:
         if key == "close":
-            self.close()
+            self.close_pip("Close button")
         elif key == "stopone" and self.current:
-            self.remove_camera(self.current)
+            self.remove_camera(self.current, "Stop this button")
         elif key == "popout" and self.current:
             self.open_full.emit(self.current)  # the app moves it out of the PiP
         elif key == "mute":
@@ -615,7 +625,7 @@ class PipWindow(QWidget):
             hdr = m.addAction("Stop a camera (the others keep running)")
             hdr.setEnabled(False)
             for k in sorted(self.streams, key=lambda k: self.ctx.display_name(k).lower()):
-                m.addAction(f"■  Stop {self.ctx.display_name(k)}", lambda k=k: self.remove_camera(k))
+                m.addAction(f"■  Stop {self.ctx.display_name(k)}", lambda k=k: self.remove_camera(k, "camera drop-down"))
         return m
 
     def contextMenuEvent(self, e) -> None:
@@ -636,10 +646,10 @@ class PipWindow(QWidget):
         if self.stream is not None:
             m.addAction("Reconnect", lambda s=self.stream: (s.stop(), s.start()))
         if len(self.streams) > 1 and self.current:
-            m.addAction(f"Stop {self.ctx.display_name(self.current)}  (Delete)",
-                        lambda s=self.current: self.remove_camera(s))
+            m.addAction(f"Stop {self.ctx.display_name(self.current)}",
+                        lambda s=self.current: self.remove_camera(s, "right-click menu"))
             m.addAction("Stop the other cameras", self.stop_others)
-        m.addAction("Close (stops all cameras)", self.close)
+        m.addAction("Close (stops all cameras)", lambda: self.close_pip("right-click menu"))
         m.exec(e.globalPos())
 
     def _set_quality(self, key: str) -> None:
@@ -649,15 +659,10 @@ class PipWindow(QWidget):
                 s.stop()
                 s.start()
 
-    def keyPressEvent(self, e) -> None:
-        if e.key() == Qt.Key_Escape:
-            self.close()
-        elif e.key() == Qt.Key_Delete and self.current:
-            self.remove_camera(self.current)
-        else:
-            super().keyPressEvent(e)
-
     def closeEvent(self, e) -> None:
+        log(f"PiP closed ({self._why or 'closed by HomeCam or Windows'}; cameras: "
+            f"{', '.join(self.streams) or 'none'})")
+        self._why = ""
         self._remember()
         self._closing = True
         for s in list(self.streams.values()):

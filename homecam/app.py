@@ -362,7 +362,7 @@ class MainWindow(QMainWindow):
         if self.pip is not None and not _alive(self.pip):
             self.pip = None
         if keep != "pip" and self.pip is not None and serial in self.pip.streams:
-            self.pip.remove_camera(serial)  # closes the PiP if it was the only camera
+            self.pip.remove_camera(serial, f"opened in the {keep or 'grid'} instead")  # closes the PiP if it was the only camera
 
     def open_popout(self, serial: str) -> None:
         cam = self.ctx.backend.cameras.get(serial)
@@ -558,7 +558,9 @@ class MainWindow(QMainWindow):
         box.setText(f"The update to HomeCam {to} didn't finish — you're still on {__version__}.")
         box.setInformativeText("This can happen if HomeCam was busy. Try again now?")
         again = box.addButton("Try again", QMessageBox.AcceptRole)
-        box.addButton("Not now", QMessageBox.RejectRole)
+        not_now = box.addButton("Not now", QMessageBox.RejectRole)
+        box.setDefaultButton(not_now)
+        box.setEscapeButton(not_now)
         box.exec()
         if box.clickedButton() is again:
             self.check_for_updates(manual=True)
@@ -584,7 +586,16 @@ class MainWindow(QMainWindow):
             self._update_rel = rel
             self._build_tray_menu()
             log(f"update available: {rel.version} (running {__version__})")
-            if manual or self.isVisible():
+            from .gamefriendly import fullscreen_app
+            if not manual and fullscreen_app():
+                # never pop a question up over a game: a stray key could answer it
+                log("update prompt held back: a full-screen app is in front")
+                if getattr(self, "_update_wait", None) is not None:
+                    self._update_wait.stop()
+                self._update_wait = QTimer(self, interval=60_000)
+                self._update_wait.timeout.connect(lambda r=rel: self._offer_when_free(r))
+                self._update_wait.start()
+            elif manual or self.isVisible():
                 self._offer_update(rel, manual)
             else:
                 self.tray.showMessage("HomeCam update available",
@@ -600,6 +611,20 @@ class MainWindow(QMainWindow):
 
         run_async(updater.latest_release, found, failed)
 
+    def _offer_when_free(self, rel) -> None:
+        from .gamefriendly import fullscreen_app
+        if fullscreen_app():
+            return
+        t = getattr(self, "_update_wait", None)
+        if t is not None:
+            t.stop()
+        if self.isVisible():
+            self._offer_update(rel)
+        else:
+            self.tray.showMessage("HomeCam update available",
+                                  f"Version {rel.version} is ready. Right-click the tray icon to install it.",
+                                  theme.app_icon(), 8000)
+
     def _offer_update(self, rel, manual: bool = False) -> None:
         from . import __version__, updater
         notes = rel.notes if len(rel.notes) < 1500 else rel.notes[:1500] + "…"
@@ -612,8 +637,11 @@ class MainWindow(QMainWindow):
             go = box.addButton("Update now", QMessageBox.AcceptRole)
         else:
             go = box.addButton("Open download page", QMessageBox.AcceptRole)
-        box.addButton("Later", QMessageBox.RejectRole)
+        later = box.addButton("Later", QMessageBox.RejectRole)
         skip = None if manual else box.addButton("Skip this version", QMessageBox.DestructiveRole)
+        if not manual:   # a stray Enter, Space or Esc means "Later", never "Update now"
+            box.setDefaultButton(later)
+            box.setEscapeButton(later)
         box.exec()
         if box.clickedButton() is go:
             if updater.can_install():
@@ -676,6 +704,7 @@ class MainWindow(QMainWindow):
         run_async(lambda: updater.download(rel, progress), done, failed)
 
     def quit(self) -> None:
+        log("HomeCam closing (Quit)")
         self._quitting = True
         self._save_geometry()
         self._remember_popouts()
