@@ -262,6 +262,12 @@ class PipWindow(QWidget):
         self._gaming = False
         self.game_check = QTimer(self, interval=2000, timeout=self._update_views)
         self.game_check.start()
+        # Lock: the PiP stays put and the mouse goes straight through it (to a game),
+        # until the unlock key is held
+        self._locked = bool(ctx.cfg.get("pip_locked", False))
+        self._held = False
+        self.lock_poll = QTimer(self, interval=60, timeout=self._poll_unlock_key)
+        self.lock_poll.start()
         self.save_geo = QTimer(self, singleShot=True, interval=600, timeout=self._remember)
 
         geo = ctx.cfg.get("pip_window")
@@ -296,11 +302,11 @@ class PipWindow(QWidget):
             gaming = fullscreen_app()
         if gaming != self._gaming:
             self._gaming = gaming
-            log(f"PiP: {'full-screen app in front, drawing 10 frames a second' if gaming else 'back to full frame rate'}")
+            log(f"PiP: {'full-screen app in front' if gaming else 'no full-screen app in front'}")
         width = max(320, int(self.width() * self.devicePixelRatioF()))
         width -= width % 2
         for k, s in self.streams.items():
-            s.set_view(k == self.current, width, 0.1 if gaming else 0.0)
+            s.set_view(k == self.current, width, 0.0)
 
     def show_camera(self, serial: str) -> None:
         if serial not in self.streams:
@@ -389,7 +395,8 @@ class PipWindow(QWidget):
         if several:   # stop just the camera on show, keep the rest going
             items.append(("stopone", "stop", "Stop this"))
         items += [("popout", "popout", "Window"),
-                  ("mute", "mute" if muted else "volume", "Sound off" if muted else "Sound on")]
+                  ("mute", "mute" if muted else "volume", "Sound off" if muted else "Sound on"),
+                  ("lock", "lock", "Unlock" if self._locked else "Lock")]
         fm = QFontMetrics(self._bar_font())
         widths = [16 + 8 + fm.horizontalAdvance(lbl) + 14 for _k, _g, lbl in items]
         labelled = sum(widths) + 150 <= self.width()
@@ -429,8 +436,7 @@ class PipWindow(QWidget):
         p.fillRect(r, QColor("#000000"))
         s = self.stream
         if s is not None and s.frame is not None:
-            img = s.frame.scaled(r.size(), Qt.KeepAspectRatio,
-                                 Qt.FastTransformation if self._gaming else Qt.SmoothTransformation)
+            img = s.frame.scaled(r.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
             p.drawImage((r.width() - img.width()) // 2, (r.height() - img.height()) // 2, img)
         msg = s.msg if s is not None else "No camera"
         if msg:
@@ -472,6 +478,20 @@ class PipWindow(QWidget):
             br = r.bottomRight()
             for d in (6, 11):
                 p.drawLine(br.x() - d, br.y() - 3, br.x() - 3, br.y() - d)
+        if self._locked:
+            badge = QRect(r.width() - 28, r.height() - 26, 22, 20) if not self._hover else \
+                QRect(8, r.height() - 28, r.width() - 16, 22)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 150))
+            p.drawRoundedRect(badge, 6, 6)
+            p.setPen(QColor(255, 255, 255, 200))
+            if self._hover:   # unlock key held
+                p.setFont(self._bar_font())
+                p.drawText(badge, Qt.AlignCenter,
+                           f"Unlocked while you hold {self.unlock_key_label()} — click Unlock to keep it unlocked")
+            else:
+                p.setFont(theme.icon_font(10))
+                p.drawText(badge, Qt.AlignCenter, theme.glyph("lock"))
         p.setClipping(False)
         p.setPen(QPen(QColor(theme.ACCENT if self._hover else "#2a2f39"), 1))
         p.setBrush(Qt.NoBrush)
@@ -516,6 +536,8 @@ class PipWindow(QWidget):
         return None
 
     def enterEvent(self, e) -> None:
+        if not self._interactive():
+            return super().enterEvent(e)
         self._hover = True
         self.hide_ui.stop()
         self.update()
@@ -531,6 +553,8 @@ class PipWindow(QWidget):
             self.update()
 
     def mouseMoveEvent(self, e) -> None:
+        if not self._interactive():
+            return e.ignore()
         pos = e.position().toPoint()
         if not self._hover:
             self._hover = True
@@ -545,6 +569,8 @@ class PipWindow(QWidget):
         super().mouseMoveEvent(e)
 
     def mousePressEvent(self, e) -> None:
+        if not self._interactive():
+            return e.ignore()
         if e.button() != Qt.LeftButton:
             return super().mousePressEvent(e)
         pos = e.position().toPoint()
@@ -567,7 +593,7 @@ class PipWindow(QWidget):
         super().mouseReleaseEvent(e)
 
     def mouseDoubleClickEvent(self, e) -> None:
-        if self._control_at(e.position().toPoint()):
+        if not self._interactive() or self._control_at(e.position().toPoint()):
             return
         s = self.stream
         if s is not None and not s.wanted:
@@ -596,8 +622,58 @@ class PipWindow(QWidget):
             self.open_full.emit(self.current)  # the app moves it out of the PiP
         elif key == "mute":
             self.toggle_mute()
+        elif key == "lock":
+            self.set_locked(not self._locked)
         elif key == "picker":
             self._camera_menu().exec(self.mapToGlobal(self._picker_rect().bottomLeft() + QPoint(0, 4)))
+
+    # ---- lock (click-through) ----------------------------------------------------------
+    def unlock_key_label(self) -> str:
+        from .gamefriendly import UNLOCK_KEYS
+        return UNLOCK_KEYS.get(self.ctx.cfg.get("pip_unlock_key", "caps"), UNLOCK_KEYS["caps"])[0]
+
+    def set_locked(self, locked: bool) -> None:
+        self._locked = locked
+        self.ctx.cfg.set("pip_locked", locked)
+        log(f"PiP {'locked: clicks go through it (hold ' + self.unlock_key_label() + ' to use it)' if locked else 'unlocked'}")
+        if locked:
+            self._hover = self._held
+        self._apply_lock()
+        self.update()
+
+    def _interactive(self) -> bool:
+        return not self._locked or self._held
+
+    def _apply_lock(self) -> None:
+        through = not self._interactive()
+        from .gamefriendly import set_click_through
+        if not set_click_through(int(self.winId()) if self.isVisible() else 0, through):
+            # not Windows (or it failed): Qt's own way (re-shows the window)
+            if bool(self.windowFlags() & Qt.WindowTransparentForInput) != through and self.isVisible():
+                self.setWindowFlag(Qt.WindowTransparentForInput, through)
+                self.show()
+
+    def _poll_unlock_key(self) -> None:
+        if not self._locked:
+            if self._held:
+                self._held = False
+            return
+        from .gamefriendly import key_held
+        held = key_held(self.ctx.cfg.get("pip_unlock_key", "caps"))
+        if held == self._held:
+            return
+        self._held = held
+        self._apply_lock()
+        inside = self.frameGeometry().contains(QCursor.pos())
+        self._hover = held and inside
+        if not held:
+            self._press_pos = None
+        self.update()
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        if self._locked:
+            QTimer.singleShot(0, self._apply_lock)
 
     def toggle_mute(self) -> None:
         self._muted = not self._muted
@@ -629,6 +705,8 @@ class PipWindow(QWidget):
         return m
 
     def contextMenuEvent(self, e) -> None:
+        if not self._interactive():
+            return e.ignore()
         m = QMenu(self)
         m.addMenu(self._camera_menu()).setText("Switch camera")
         if self.current:
@@ -649,6 +727,16 @@ class PipWindow(QWidget):
             m.addAction(f"Stop {self.ctx.display_name(self.current)}",
                         lambda s=self.current: self.remove_camera(s, "right-click menu"))
             m.addAction("Stop the other cameras", self.stop_others)
+        m.addSeparator()
+        m.addAction("Unlock" if self._locked else f"Lock in place (mouse goes through; hold {self.unlock_key_label()} to use it)",
+                    lambda: self.set_locked(not self._locked))
+        keys = m.addMenu("Key to hold to unlock")
+        from .gamefriendly import UNLOCK_KEYS
+        for k, (label, _vk) in UNLOCK_KEYS.items():
+            a = keys.addAction(label, lambda k=k: self.ctx.cfg.set("pip_unlock_key", k))
+            a.setCheckable(True)
+            a.setChecked(self.ctx.cfg.get("pip_unlock_key", "caps") == k)
+        m.addSeparator()
         m.addAction("Close (stops all cameras)", lambda: self.close_pip("right-click menu"))
         m.exec(e.globalPos())
 

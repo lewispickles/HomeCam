@@ -52,3 +52,56 @@ def fullscreen_app() -> bool:
             busy = False
     _cache = (now, busy)
     return busy
+
+
+# ---- click-through windows (the locked PiP) -------------------------------------------
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_LAYERED = 0x00080000
+LWA_ALPHA = 0x2
+
+UNLOCK_KEYS = {             # name -> (label, Windows virtual-key code)
+    "caps": ("Caps Lock", 0x14),
+    "ctrl": ("Ctrl", 0x11),
+    "alt": ("Alt", 0x12),
+    "shift": ("Shift", 0x10),
+}
+
+
+def key_held(name: str) -> bool:
+    """Is this key held down right now? Only reads the key's state; never sends keys."""
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        import ctypes
+        vk = UNLOCK_KEYS.get(name, UNLOCK_KEYS["caps"])[1]
+        return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
+    except Exception:
+        return False
+
+
+def set_click_through(hwnd: int, on: bool) -> bool:
+    """Let mouse clicks pass straight through a window (to whatever is underneath)."""
+    if not sys.platform.startswith("win") or not hwnd:
+        return False
+    try:
+        import ctypes
+        u32 = ctypes.windll.user32
+        get = getattr(u32, "GetWindowLongPtrW", u32.GetWindowLongW)
+        put = getattr(u32, "SetWindowLongPtrW", u32.SetWindowLongW)
+        get.restype = ctypes.c_ssize_t
+        get.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        put.restype = ctypes.c_ssize_t
+        put.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        ex = get(hwnd, GWL_EXSTYLE)
+        if on:
+            if not ex & WS_EX_LAYERED:
+                put(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED)
+                u32.SetLayeredWindowAttributes(ctypes.c_void_p(hwnd), 0, 255, LWA_ALPHA)
+                ex |= WS_EX_LAYERED
+            put(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT)
+        else:
+            put(hwnd, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT)
+        return True
+    except Exception:
+        return False
